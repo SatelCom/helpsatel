@@ -1,6 +1,6 @@
 "use client"
 
-import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   Avatar,
   AvatarFallback,
@@ -33,8 +33,14 @@ export function NavUser({
     avatar: string
   }
 }) {
+  const router = useRouter()
   const { isMobile } = useSidebar()
   const { user: sessionUser } = useSessionUser()
+
+  function handleLogout() {
+    clearActiveSessionUser()
+    router.replace("/login")
+  }
 
   const displayName = sessionUser.nombre || user.name || "Usuario"
   const displayEmail = sessionUser.nombre
@@ -86,8 +92,8 @@ export function NavUser({
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onClick={() => clearActiveSessionUser()}
-              render={<Link href="/login" />}
+              onClick={handleLogout}
+              className="cursor-pointer"
             >
               <LogOutIcon />
               Cerrar Sesión

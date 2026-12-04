@@ -25,6 +25,20 @@ export function LoginForm({
   const [loading, setLoading] = React.useState(false)
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
 
+  React.useEffect(() => {
+    const handleSessionReset = () => {
+      setLoading(false)
+      setErrorMsg(null)
+      setPassword("")
+    }
+    window.addEventListener("satelcom_session_changed", handleSessionReset)
+    window.addEventListener("storage", handleSessionReset)
+    return () => {
+      window.removeEventListener("satelcom_session_changed", handleSessionReset)
+      window.removeEventListener("storage", handleSessionReset)
+    }
+  }, [])
+
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setErrorMsg(null)
@@ -35,13 +49,16 @@ export function LoginForm({
         setErrorMsg(
           "Usuario o contraseña incorrectos, o el Administrador aún no te ha habilitado credenciales de acceso."
         )
-        setLoading(false)
         return
       }
       setActiveSessionUser(authUser)
-      router.push("/dashboard")
+      setUsername("")
+      setPassword("")
+      setLoading(false)
+      router.replace("/dashboard")
     } catch {
       setErrorMsg("No se pudo verificar las credenciales.")
+    } finally {
       setLoading(false)
     }
   }
