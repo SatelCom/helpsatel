@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Switch } from "@/components/ui/switch"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   Select,
   SelectContent,
@@ -38,7 +39,6 @@ import {
   Check,
   Clock,
   Copy,
-  Database,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -53,8 +53,6 @@ import {
   Phone,
   PhoneCall,
   Plus,
-  RotateCcw,
-  Save,
   Search,
   ShieldCheck,
   Sparkles,
@@ -120,6 +118,8 @@ export default function Utilidad1Page() {
   const [areas, setAreas] = React.useState<AreaMonitoreo[]>([])
   const [loading, setLoading] = React.useState(true)
   const [activeTab, setActiveTab] = React.useState<ActiveViewTab>("monitoreo")
+  const currentTab: ActiveViewTab =
+    !isAdmin && activeTab === "credenciales" ? "monitoreo" : activeTab
   const [search, setSearch] = React.useState("")
   const [quickFilter, setQuickFilter] = React.useState<QuickFilterType>("Todas")
   const [currentPage, setCurrentPage] = React.useState(1)
@@ -181,10 +181,7 @@ export default function Utilidad1Page() {
     formatMessageWithMonth(DEFAULT_SIPCOP_TEMPLATE, MESES[0])
   )
   const [isSavingMessage, setIsSavingMessage] = React.useState(false)
-  const [saveSuccess, setSaveSuccess] = React.useState(false)
   const [messageCopied, setMessageCopied] = React.useState(false)
-  const [isDbSynced, setIsDbSynced] = React.useState(false)
-  const [dbLastUpdated, setDbLastUpdated] = React.useState<string | null>(null)
 
   function handleMonthChange(newMonth: string | null) {
     if (!newMonth) return
@@ -195,31 +192,18 @@ export default function Utilidad1Page() {
   function handlePlantillaChange(newVal: string) {
     setPlantillaMensaje(newVal)
     setCustomMessage(formatMessageWithMonth(newVal, selectedMonth))
-    setSaveSuccess(false)
-  }
-
-  function handleResetMessage() {
-    setPlantillaMensaje(DEFAULT_SIPCOP_TEMPLATE)
-    setCustomMessage(formatMessageWithMonth(DEFAULT_SIPCOP_TEMPLATE, selectedMonth))
-    setSaveSuccess(false)
   }
 
   async function handleSaveMessageToDb() {
     setIsSavingMessage(true)
     try {
-      const ok = await mensajeConfigRepository.save({
+      await mensajeConfigRepository.save({
         id: "areas_priorizadas",
         titulo: "Recordatorio Áreas Priorizadas SIPCOP-M",
         mensaje: plantillaMensaje,
         mesSeleccionado: selectedMonth,
         descripcion: "Plantilla oficial para registro en SIPCOP-M",
       })
-      if (ok) {
-        setIsDbSynced(true)
-        setSaveSuccess(true)
-        setDbLastUpdated(new Date().toLocaleTimeString("es-PE", { hour: "2-digit", minute: "2-digit" }))
-        setTimeout(() => setSaveSuccess(false), 3000)
-      }
     } finally {
       setIsSavingMessage(false)
     }
@@ -238,13 +222,7 @@ export default function Utilidad1Page() {
   }
 
   React.useEffect(() => {
-    const curMonth = MESES[new Date().getMonth()]
-    setSelectedMonth((prev) => (prev === MESES[0] ? curMonth : prev))
-    setCustomMessage((prev) =>
-      prev === formatMessageWithMonth(DEFAULT_SIPCOP_TEMPLATE, MESES[0])
-        ? formatMessageWithMonth(DEFAULT_SIPCOP_TEMPLATE, curMonth)
-        : prev
-    )
+    const curMonth = MESES[new Date().getMonth()] ?? MESES[0]
 
     void mensajeConfigRepository.getById("areas_priorizadas").then((config) => {
       if (config) {
@@ -253,17 +231,9 @@ export default function Utilidad1Page() {
         setPlantillaMensaje(tpl)
         setSelectedMonth(mes)
         setCustomMessage(formatMessageWithMonth(tpl, mes))
-        setIsDbSynced(true)
-        if (config.updatedAt) {
-          try {
-            setDbLastUpdated(
-              new Date(config.updatedAt).toLocaleTimeString("es-PE", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })
-            )
-          } catch { }
-        }
+      } else {
+        setSelectedMonth(curMonth)
+        setCustomMessage(formatMessageWithMonth(DEFAULT_SIPCOP_TEMPLATE, curMonth))
       }
     })
 
@@ -278,17 +248,6 @@ export default function Utilidad1Page() {
             setCustomMessage(formatMessageWithMonth(tpl, mes))
             return mes
           })
-          setIsDbSynced(true)
-          if (config.updatedAt) {
-            try {
-              setDbLastUpdated(
-                new Date(config.updatedAt).toLocaleTimeString("es-PE", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })
-              )
-            } catch { }
-          }
         }
       }
     )
@@ -296,7 +255,6 @@ export default function Utilidad1Page() {
   }, [])
 
   React.useEffect(() => {
-    setLoading(true)
     areaRepository
       .getAll()
       .then((rows) => {
@@ -308,12 +266,6 @@ export default function Utilidad1Page() {
     })
     return () => unsubscribe()
   }, [])
-
-  React.useEffect(() => {
-    if (!isAdmin && activeTab === "credenciales") {
-      setActiveTab("monitoreo")
-    }
-  }, [isAdmin, activeTab])
 
   const totalAreas = areas.length
   const totalPrioritarias = areas.filter((a) => a.prioritaria).length
@@ -597,7 +549,7 @@ export default function Utilidad1Page() {
             <button
               type="button"
               onClick={() => setActiveTab("monitoreo")}
-              className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${activeTab === "monitoreo"
+              className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${currentTab === "monitoreo"
                 ? "text-rose-600 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-rose-600 dark:text-rose-400"
                 : "text-muted-foreground hover:text-foreground"
                 }`}
@@ -610,7 +562,7 @@ export default function Utilidad1Page() {
               <button
                 type="button"
                 onClick={() => setActiveTab("credenciales")}
-                className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${activeTab === "credenciales"
+                className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${currentTab === "credenciales"
                   ? "text-rose-600 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-rose-600 dark:text-rose-400"
                   : "text-muted-foreground hover:text-foreground"
                   }`}
@@ -714,7 +666,7 @@ export default function Utilidad1Page() {
               Cargando áreas priorizadas desde la base de datos...
             </p>
           </div>
-        ) : activeTab === "monitoreo" ? (
+        ) : currentTab === "monitoreo" ? (
           <div className="flex min-h-0 flex-1 flex-col justify-between overflow-hidden px-4 pb-2.5">
             <div className="min-h-0 flex-1 overflow-y-auto">
               <Table className="min-w-[910px] table-fixed [&_td]:py-1 [&_th]:h-8">
@@ -1487,36 +1439,11 @@ export default function Utilidad1Page() {
         open={messageDialogOpen}
         onOpenChange={setMessageDialogOpen}
         title="Configuración de Mensaje SIPCOP-M"
-        description="Personaliza la plantilla guardada en la base de datos y genera el mensaje de recordatorio."
+        description="Personaliza la plantilla y genera el mensaje de recordatorio."
         submitLabel={isSavingMessage ? "Guardando..." : "Guardar Cambios"}
         onSubmit={handleSaveOnlyAndClose}
       >
         <div className="flex flex-col gap-3.5 text-xs">
-          {/* Barra de Estado de Sincronización con BD */}
-          <div className="flex items-center justify-between rounded-lg border bg-muted/40 px-3 py-1.5 text-[11px]">
-            <div className="flex items-center gap-1.5">
-              <Database className="size-3.5 text-blue-600 dark:text-blue-400" />
-              <span className="font-medium text-foreground">
-                Base de Datos (Supabase)
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              {isDbSynced ? (
-                <span className="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                  <Check className="size-3" />
-                  Sincronizado
-                  {dbLastUpdated && (
-                    <span className="text-[10px] text-muted-foreground">
-                      ({dbLastUpdated})
-                    </span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-muted-foreground">Cargando...</span>
-              )}
-            </div>
-          </div>
-
           {/* Selector de Mes */}
           <div className="grid gap-1">
             <Label htmlFor="mensaje-mes" className="text-xs font-semibold">
@@ -1539,132 +1466,89 @@ export default function Utilidad1Page() {
             </Select>
           </div>
 
-          {/* Plantilla Base (Guardada en BD) */}
-          <div className="grid gap-1.5">
-            <div className="flex items-center justify-between">
-              <div>
+          {/* Pestañas: Visualización Previa | Plantilla */}
+          <Tabs defaultValue="vista-previa" className="w-full">
+            <TabsList className="w-full">
+              <TabsTrigger value="vista-previa" className="text-xs">
+                Visualización Previa
+              </TabsTrigger>
+              <TabsTrigger value="plantilla" className="text-xs">
+                Plantilla
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="vista-previa" className="mt-2 grid gap-1.5">
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={handleCopyMessage}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault()
+                    handleCopyMessage()
+                  }
+                }}
+                title="Haz clic aquí para copiar este mensaje al portapapeles"
+                className={`group relative cursor-pointer rounded-xl border p-3.5 text-xs leading-relaxed transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-ring ${
+                  messageCopied
+                    ? "border-emerald-500 bg-emerald-50/80 text-emerald-950 shadow-xs ring-2 ring-emerald-500/30 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-100"
+                    : "border-blue-200 bg-blue-50/50 text-foreground hover:border-blue-400 hover:bg-blue-100/60 dark:border-blue-900/60 dark:bg-blue-950/20 dark:hover:border-blue-700 dark:hover:bg-blue-900/40"
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between border-b border-blue-200/50 pb-1.5 dark:border-blue-800/40">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                    <MessageSquare className="size-3" />
+                    Mensaje ({selectedMonth})
+                  </span>
+                  <span
+                    className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                      messageCopied
+                        ? "bg-emerald-600 text-white"
+                        : "bg-blue-600/10 text-blue-700 group-hover:bg-blue-600 group-hover:text-white dark:bg-blue-900/40 dark:text-blue-300 dark:group-hover:bg-blue-600 dark:group-hover:text-white"
+                    }`}
+                  >
+                    {messageCopied ? (
+                      <>
+                        <Check className="size-3" />
+                        ¡Copiado!
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3" />
+                        Clic para copiar
+                      </>
+                    )}
+                  </span>
+                </div>
+                <p className="whitespace-pre-wrap select-text leading-relaxed">
+                  {customMessage}
+                </p>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="plantilla" className="mt-2 grid gap-1.5">
+              <div className="flex items-center justify-between">
                 <Label
                   htmlFor="mensaje-plantilla"
                   className="text-xs font-semibold"
                 >
-                  Plantilla en Base de Datos
+                  Plantilla del Mensaje
                 </Label>
-                <span className="ml-1.5 text-[10px] text-muted-foreground">
-                  (Usa <code className="rounded bg-muted px-1">{"{MES}"}</code> como comodín)
+                <span className="text-[10px] text-muted-foreground">
+                  Usa <code className="rounded bg-muted px-1">{"{MES}"}</code>{" "}
+                  como comodín
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleResetMessage}
-                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                  title="Restablecer plantilla inicial de Satelcom"
-                >
-                  <RotateCcw className="mr-1 size-3" />
-                  Restablecer
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={isSavingMessage}
-                  onClick={handleSaveMessageToDb}
-                  className={`h-6 px-2 text-[11px] ${saveSuccess
-                    ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                    : "bg-blue-600 text-white hover:bg-blue-700"
-                    }`}
-                  title="Guardar esta plantilla en la base de datos Supabase"
-                >
-                  {isSavingMessage ? (
-                    <>
-                      <Loader2 className="mr-1 size-3 animate-spin" />
-                      Guardando...
-                    </>
-                  ) : saveSuccess ? (
-                    <>
-                      <Check className="mr-1 size-3" />
-                      ¡Guardado en BD!
-                    </>
-                  ) : (
-                    <>
-                      <Save className="mr-1 size-3" />
-                      Guardar en BD
-                    </>
-                  )}
-                </Button>
-              </div>
-            </div>
-            <Textarea
-              id="mensaje-plantilla"
-              rows={3}
-              value={plantillaMensaje}
-              onChange={(e) => handlePlantillaChange(e.target.value)}
-              placeholder="Escribe la plantilla guardada en BD..."
-              className="resize-none font-mono text-xs leading-relaxed"
-            />
-          </div>
-
-          {/* Vista Previa Generada (Clic para Copiar) */}
-          <div className="grid gap-1.5">
-            <div className="flex items-center justify-between">
-              <Label className="text-xs font-semibold">
-                Visualización Previa del Mensaje ({selectedMonth})
-              </Label>
-              <span className="text-[11px] text-muted-foreground">
-                (Haz clic sobre el cuadro para copiar)
-              </span>
-            </div>
-
-            <div
-              role="button"
-              tabIndex={0}
-              onClick={handleCopyMessage}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault()
-                  handleCopyMessage()
-                }
-              }}
-              title="Haz clic aquí para copiar este mensaje al portapapeles"
-              className={`group relative cursor-pointer rounded-xl border p-3.5 text-xs leading-relaxed transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-ring ${messageCopied
-                ? "border-emerald-500 bg-emerald-50/80 text-emerald-950 shadow-xs ring-2 ring-emerald-500/30 dark:border-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-100"
-                : "border-blue-200 bg-blue-50/50 text-foreground hover:border-blue-400 hover:bg-blue-100/60 dark:border-blue-900/60 dark:bg-blue-950/20 dark:hover:border-blue-700 dark:hover:bg-blue-900/40"
-                }`}
-            >
-              <div className="mb-2 flex items-center justify-between border-b border-blue-200/50 pb-1.5 dark:border-blue-800/40">
-                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-300">
-                  <MessageSquare className="size-3" />
-                  Mensaje listo para enviar
-                </span>
-                <span
-                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${messageCopied
-                    ? "bg-emerald-600 text-white"
-                    : "bg-blue-600/10 text-blue-700 group-hover:bg-blue-600 group-hover:text-white dark:bg-blue-900/40 dark:text-blue-300 dark:group-hover:bg-blue-600 dark:group-hover:text-white"
-                    }`}
-                >
-                  {messageCopied ? (
-                    <>
-                      <Check className="size-3" />
-                      ¡Copiado al portapapeles!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="size-3" />
-                      Clic para copiar
-                    </>
-                  )}
-                </span>
-              </div>
-              <p className="whitespace-pre-wrap select-text leading-relaxed">
-                {customMessage}
-              </p>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              Haz clic en cualquier parte de la visualización previa para copiar el mensaje al portapapeles.
-            </p>
-
-          </div>
+              <Textarea
+                id="mensaje-plantilla"
+                rows={5}
+                value={plantillaMensaje}
+                onChange={(e) => handlePlantillaChange(e.target.value)}
+                placeholder="Escribe la plantilla del mensaje..."
+                className="resize-none font-mono text-xs leading-relaxed"
+              />
+            </TabsContent>
+          </Tabs>
         </div>
       </BaseDialog>
     </div>

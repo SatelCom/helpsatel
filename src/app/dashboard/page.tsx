@@ -20,14 +20,9 @@ import {
 import {
   AlertTriangle,
   ArrowUpRight,
-  Calendar,
   CheckCircle2,
   Clock,
-  FolderKanban,
-  KeyRound,
   Loader2,
-  MapPin,
-  Sparkles,
   Toolbox,
 } from "lucide-react"
 
@@ -59,123 +54,37 @@ export default function DashboardPage() {
     () => tareas.filter((t) => t.estado === "Pendiente"),
     [tareas]
   )
-  const areasPrioritarias = React.useMemo(
-    () => areas.filter((a) => a.prioritaria),
-    [areas]
-  )
   const areasIncompletas = React.useMemo(
     () => areas.filter((a) => !a.completado),
     [areas]
   )
-  const areasAlertaPassword = React.useMemo(
-    () =>
-      areas.filter(
-        (a) =>
-          a.estadoPassword === "Desactualizada" || !a.password.trim()
-      ),
-    [areas]
-  )
-
-  const kpis = [
-    {
-      title: "Tareas Pendientes",
-      value: String(tareasPendientes.length),
-      detail: `${tareas.length} registradas en total`,
-      href: "/dashboard/utilidades/calendario",
-      icon: Calendar,
-    },
-    {
-      title: "Municipalidades / Áreas",
-      value: String(areas.length),
-      detail: "Monitoreo activo en BD",
-      href: "/dashboard/utilidades/areas-priorizadas",
-      icon: MapPin,
-    },
-    {
-      title: "Áreas Prioritarias",
-      value: String(areasPrioritarias.length),
-      detail: "En seguimiento del mes",
-      href: "/dashboard/utilidades/areas-priorizadas",
-      icon: Sparkles,
-    },
-    {
-      title: "Alertas de Credenciales",
-      value: String(areasAlertaPassword.length),
-      detail: "Sin clave o desactualizadas",
-      href: "/dashboard/utilidades/areas-priorizadas",
-      icon: KeyRound,
-    },
-  ]
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-5 overflow-y-auto pr-1">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            Panel Operativo SATELCOM
-          </h1>
-          <p className="text-xs text-muted-foreground">
-            Resumen en tiempo real de tareas técnicas, áreas priorizadas y recursos en la nube.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            nativeButton={false}
-            render={<Link href="/dashboard/utilidades/recursos" />}
-          >
-            <FolderKanban className="size-4" />
-            Recursos Drive
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            nativeButton={false}
-            render={<Link href="/dashboard/utilidades/calendario" />}
-          >
-            <Calendar className="size-4" />
-            Abrir Calendario
-          </Button>
-          <Button
-            size="sm"
-            nativeButton={false}
-            render={<Link href="/dashboard/utilidades/areas-priorizadas" />}
-          >
-            <Toolbox className="size-4" />
-            Áreas Priorizadas
-          </Button>
-        </div>
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto pr-1">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">
+          Panel Operativo SATELCOM
+        </h1>
+        <p className="text-xs text-muted-foreground">
+          Resumen en tiempo real de tareas pendientes y seguimiento de áreas priorizadas.
+        </p>
       </div>
 
-      {/* KPI Cards */}
+      {/* Espacios reservados de Cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        {kpis.map((item) => {
-          const Icon = item.icon
-          return (
-            <Card key={item.title} size="sm">
-              <CardHeader className="flex flex-row items-center justify-between pb-1">
-                <CardTitle className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                  {item.title}
-                </CardTitle>
-                <Icon className="size-4 text-primary" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-bold">{item.value}</div>
-                <div className="mt-1 flex items-center justify-between">
-                  <p className="text-xs text-muted-foreground">{item.detail}</p>
-                  <Link
-                    href={item.href}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
-                  >
-                    Ver
-                    <ArrowUpRight className="size-3" />
-                  </Link>
-                </div>
-              </CardContent>
-            </Card>
-          )
-        })}
+        {[1, 2, 3, 4].map((slot) => (
+          <div
+            key={slot}
+            className="flex min-h-[96px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed bg-muted/15 p-4 text-center"
+          >
+            <span className="text-xs font-semibold text-muted-foreground">
+              Espacio disponible
+            </span>
+            <span className="text-[11px] text-muted-foreground/70">
+              En proceso
+            </span>
+          </div>
+        ))}
       </div>
 
       {loading ? (
