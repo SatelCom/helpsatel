@@ -1,11 +1,7 @@
 "use client"
 
 import * as React from "react"
-import {
-  personalRepository,
-  type PersonalUsuario,
-  type RolUsuario,
-} from "@/lib/repositories"
+import type { PersonalUsuario, RolUsuario } from "@/lib/repositories"
 
 export interface SessionUser {
   id: string
@@ -17,7 +13,8 @@ export interface SessionUser {
 
 const SESSION_STORAGE_KEY = "satelcom_active_user"
 const LOGGED_OUT_KEY = "satelcom_logged_out"
-const SESSION_EVENT_NAME = "satelcom_session_changed"
+export const SESSION_EVENT_NAME = "satelcom_session_changed"
+export const SESSION_COOKIE_NAME = "satelcom_session"
 
 export const EMPTY_SESSION_USER: SessionUser = {
   id: "",
@@ -25,6 +22,16 @@ export const EMPTY_SESSION_USER: SessionUser = {
   cargo: "",
   rol: "Personal",
   username: "",
+}
+
+function writeSessionCookie(): void {
+  if (typeof document === "undefined") return
+  document.cookie = `${SESSION_COOKIE_NAME}=1; path=/; max-age=2592000; SameSite=Lax`
+}
+
+export function clearSessionCookie(): void {
+  if (typeof document === "undefined") return
+  document.cookie = `${SESSION_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`
 }
 
 export function isExplicitlyLoggedOut(): boolean {
@@ -49,7 +56,9 @@ export function getStoredSessionUser(): SessionUser | null {
   }
 }
 
-export function setActiveSessionUser(user: PersonalUsuario | SessionUser): void {
+export function setActiveSessionUser(
+  user: PersonalUsuario | SessionUser
+): void {
   if (typeof window === "undefined") return
   const session: SessionUser = {
     id: user.id,
@@ -61,6 +70,7 @@ export function setActiveSessionUser(user: PersonalUsuario | SessionUser): void 
   try {
     window.localStorage.removeItem(LOGGED_OUT_KEY)
     window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+    writeSessionCookie()
     window.dispatchEvent(new Event(SESSION_EVENT_NAME))
   } catch {
     // ignore storage errors
@@ -72,9 +82,51 @@ export function clearActiveSessionUser(): void {
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY)
     window.localStorage.setItem(LOGGED_OUT_KEY, "true")
+    clearSessionCookie()
     window.dispatchEvent(new Event(SESSION_EVENT_NAME))
   } catch {
     // ignore
+  }
+}
+
+// Caché estable para useSyncExternalStore (evita re-renders infinitos y errores de hidratación)
+let cachedRawSession: string | null | undefined = undefined
+let cachedSessionSnapshot: SessionUser = EMPTY_SESSION_USER
+
+function getSessionSnapshot(): SessionUser {
+  if (typeof window === "undefined") return EMPTY_SESSION_USER
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY)
+    if (raw === cachedRawSession) return cachedSessionSnapshot
+    cachedRawSession = raw
+    if (!raw) {
+      cachedSessionSnapshot = EMPTY_SESSION_USER
+      return cachedSessionSnapshot
+    }
+    const parsed = JSON.parse(raw) as SessionUser
+    if (!parsed || !parsed.nombre || !parsed.rol) {
+      cachedSessionSnapshot = EMPTY_SESSION_USER
+      return cachedSessionSnapshot
+    }
+    cachedSessionSnapshot = parsed
+    return cachedSessionSnapshot
+  } catch {
+    return EMPTY_SESSION_USER
+  }
+}
+
+function getServerSessionSnapshot(): SessionUser {
+  return EMPTY_SESSION_USER
+}
+
+export function subscribeSessionStore(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {}
+  const handler = () => onStoreChange()
+  window.addEventListener(SESSION_EVENT_NAME, handler)
+  window.addEventListener("storage", handler)
+  return () => {
+    window.removeEventListener(SESSION_EVENT_NAME, handler)
+    window.removeEventListener("storage", handler)
   }
 }
 
@@ -83,41 +135,11 @@ export function useSessionUser(): {
   isAdmin: boolean
   setSessionUser: (u: PersonalUsuario | SessionUser) => void
 } {
-  const [user, setUser] = React.useState<SessionUser>(EMPTY_SESSION_USER)
-
-  React.useEffect(() => {
-    const stored = getStoredSessionUser()
-    if (stored) {
-      setUser(stored)
-    } else if (!isExplicitlyLoggedOut()) {
-      // Si aún no hay sesión guardada en localStorage, carga el primer usuario Admin real de Supabase
-      void personalRepository.getAll().then((rows) => {
-        if (!rows || rows.length === 0) return
-        const adminRow = rows.find((r) => r.rol === "Admin") ?? rows[0]
-        if (adminRow) {
-          setActiveSessionUser(adminRow)
-          setUser({
-            id: adminRow.id,
-            nombre: adminRow.nombre,
-            cargo: adminRow.cargo,
-            rol: adminRow.rol,
-            username: adminRow.username || adminRow.nombre,
-          })
-        }
-      })
-    }
-
-    const handleSync = () => {
-      const current = getStoredSessionUser()
-      setUser(current ?? EMPTY_SESSION_USER)
-    }
-    window.addEventListener(SESSION_EVENT_NAME, handleSync)
-    window.addEventListener("storage", handleSync)
-    return () => {
-      window.removeEventListener(SESSION_EVENT_NAME, handleSync)
-      window.removeEventListener("storage", handleSync)
-    }
-  }, [])
+  const user = React.useSyncExternalStore(
+    subscribeSessionStore,
+    getSessionSnapshot,
+    getServerSessionSnapshot
+  )
 
   return {
     user,

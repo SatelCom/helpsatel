@@ -3,47 +3,47 @@
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import {
+  clearActiveSessionUser,
   getStoredSessionUser,
-  isExplicitlyLoggedOut,
   setActiveSessionUser,
+  subscribeSessionStore,
 } from "@/lib/auth-session"
-import { personalRepository } from "@/lib/repositories"
+
+type AuthStatus = "checking" | "authenticated" | "unauthenticated"
+
+function getClientAuthStatus(): AuthStatus {
+  if (typeof window === "undefined") return "checking"
+  const stored = getStoredSessionUser()
+  return stored ? "authenticated" : "unauthenticated"
+}
+
+function getServerAuthStatus(): AuthStatus {
+  return "checking"
+}
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter()
+  const status = React.useSyncExternalStore(
+    subscribeSessionStore,
+    getClientAuthStatus,
+    getServerAuthStatus
+  )
 
   React.useEffect(() => {
-    const verifyAccess = () => {
-      if (isExplicitlyLoggedOut()) {
-        router.replace("/login")
-        return
-      }
-      const stored = getStoredSessionUser()
-      if (!stored) {
-        void personalRepository.getAll().then((rows) => {
-          if (!rows || rows.length === 0) {
-            router.replace("/login")
-            return
-          }
-          const anyWithAccess = rows.some((r) => r.tieneAcceso && r.activo)
-          if (anyWithAccess) {
-            router.replace("/login")
-          } else {
-            const fallback = rows.find((r) => r.rol === "Admin") ?? rows[0]
-            if (fallback) setActiveSessionUser(fallback)
-          }
-        })
-      }
+    const stored = getStoredSessionUser()
+    if (stored) {
+      // Asegura que la cookie de sesión esté sincronizada con localStorage
+      setActiveSessionUser(stored)
+      return
     }
+    // Limpia cualquier cookie huérfana y redirige sin mostrar el dashboard
+    clearActiveSessionUser()
+    router.replace("/login")
+  }, [status, router])
 
-    verifyAccess()
-    window.addEventListener("satelcom_session_changed", verifyAccess)
-    window.addEventListener("storage", verifyAccess)
-    return () => {
-      window.removeEventListener("satelcom_session_changed", verifyAccess)
-      window.removeEventListener("storage", verifyAccess)
-    }
-  }, [router])
+  if (status !== "authenticated") {
+    return <div className="min-h-svh bg-background" />
+  }
 
   return <>{children}</>
 }
