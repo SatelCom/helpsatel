@@ -11,6 +11,10 @@ const SUPABASE_KEY =
 const lastWriteTimestampByTable: Record<string, number> = {}
 const inFlightWritesByTable: Record<string, number> = {}
 const writeVersionByTable: Record<string, number> = {}
+const TAB_SYNC_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `tab-${Math.random().toString(36).slice(2)}`
 
 export function getTableWriteVersion(table: string): number {
   return writeVersionByTable[table] ?? 0
@@ -37,7 +41,7 @@ function endTableWrite(table: string) {
   if (typeof window !== "undefined" && "BroadcastChannel" in window) {
     try {
       const bc = new BroadcastChannel("satelcom_realtime_sync")
-      bc.postMessage({ table, timestamp: Date.now() })
+      bc.postMessage({ table, timestamp: Date.now(), tabId: TAB_SYNC_ID })
       bc.close()
     } catch {
       // ignore BroadcastChannel errors
@@ -102,6 +106,27 @@ export async function supabaseInsert<T>(
     if (!res.ok) return null
     const data = (await res.json()) as T[]
     return data?.[0] ?? null
+  } catch {
+    return null
+  } finally {
+    endTableWrite(table)
+  }
+}
+
+export async function supabaseInsertMany<T>(
+  table: string,
+  payloads: Record<string, unknown>[]
+): Promise<T[] | null> {
+  if (!isSupabaseConfigured() || payloads.length === 0) return null
+  beginTableWrite(table)
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}`, {
+      method: "POST",
+      headers: getHeaders("return=representation"),
+      body: JSON.stringify(payloads),
+    })
+    if (!res.ok) return null
+    return (await res.json()) as T[]
   } catch {
     return null
   } finally {
@@ -295,7 +320,7 @@ export function supabaseSubscribeTable(
     try {
       bc = new BroadcastChannel("satelcom_realtime_sync")
       bc.onmessage = (ev) => {
-        if (ev.data?.table === table) {
+        if (ev.data?.table === table && ev.data?.tabId !== TAB_SYNC_ID) {
           onRemoteChange()
         }
       }

@@ -10,6 +10,7 @@ import {
   isTableWriteBusy,
   supabaseDelete,
   supabaseInsert,
+  supabaseInsertMany,
   supabaseSelect,
   supabaseSubscribeTable,
   supabaseUpdate,
@@ -17,16 +18,22 @@ import {
 } from "@/lib/supabase"
 import type {
   AreaMonitoreo,
+  EstadoInventario,
   EstadoPassword,
   EstadoTarea,
   IAreaPriorizadaRepository,
+  IInventarioRepository,
   IMensajeConfigRepository,
   IPersonalUsuarioRepository,
   IRecursoRepository,
   ITareaRepository,
   ITeltonikaConfigRepository,
+  InventarioEquipo,
   MensajeConfig,
   ModalidadTarea,
+  ModoControlTipo,
+  NuevoCantidadBatchInput,
+  NuevoEquipoSerialInput,
   PersonalUsuario,
   RolUsuario,
   TareaItem,
@@ -34,6 +41,7 @@ import type {
   TeltonikaSavedData,
   TeltonikaSavedPreset,
   TipoCampo,
+  TipoEquipoConfig,
 } from "./contracts"
 
 // ----------------------------------------------------------------------------
@@ -44,6 +52,8 @@ type AreaRow = {
   nombre: string
   cuenta: string
   password: string | null
+  fecha_vigencia?: string | null
+  visible?: boolean | null
   prioritaria: boolean
   manana: boolean
   tarde: boolean
@@ -58,6 +68,57 @@ type AreaRow = {
   contesto?: boolean | null
   completado?: boolean | null
   observaciones: string | null
+}
+
+type AreaExtraMeta = {
+  visible?: boolean
+  fechaVigencia?: string
+}
+type AreaExtraMetaMap = Record<string, AreaExtraMeta>
+const VISIBILIDAD_STORAGE_KEY = "satelcom_areas_visibilidad_v1"
+const VISIBILIDAD_CONFIG_ID = "areas_priorizadas_visibilidad"
+
+function normalizeAreaExtraMetaMap(rawObj: unknown): AreaExtraMetaMap {
+  if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) {
+    return {}
+  }
+  const out: AreaExtraMetaMap = {}
+  for (const [key, val] of Object.entries(rawObj as Record<string, unknown>)) {
+    if (typeof val === "boolean") {
+      out[key] = { visible: val }
+    } else if (val && typeof val === "object" && !Array.isArray(val)) {
+      const entry = val as Record<string, unknown>
+      const meta: AreaExtraMeta = {}
+      if (typeof entry.visible === "boolean") meta.visible = entry.visible
+      if (typeof entry.fechaVigencia === "string") {
+        meta.fechaVigencia = entry.fechaVigencia
+      }
+      if (meta.visible !== undefined || meta.fechaVigencia !== undefined) {
+        out[key] = meta
+      }
+    }
+  }
+  return out
+}
+
+function getLocalExtraMetaMap(): AreaExtraMetaMap {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(VISIBILIDAD_STORAGE_KEY)
+    if (!raw) return {}
+    return normalizeAreaExtraMetaMap(JSON.parse(raw) as unknown)
+  } catch {
+    return {}
+  }
+}
+
+function setLocalExtraMetaMap(map: AreaExtraMetaMap): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(VISIBILIDAD_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
 }
 
 type TurnoRepiteCache = Record<
@@ -127,13 +188,28 @@ function clearLocalRepiteMap(): void {
 
 function mapAreaToDb(
   partial: Partial<AreaMonitoreo>,
-  includeRepiteColumns = true
+  options: {
+    includeRepiteColumns?: boolean
+    includeVisibleColumn?: boolean
+    includeFechaVigenciaColumn?: boolean
+  } = {}
 ): Record<string, unknown> {
+  const {
+    includeRepiteColumns = true,
+    includeVisibleColumn = true,
+    includeFechaVigenciaColumn = true,
+  } = options
   const payload: Record<string, unknown> = {}
   if (partial.nombre !== undefined) payload.nombre = partial.nombre
   if (partial.cuenta !== undefined) payload.cuenta = partial.cuenta
   if (partial.password !== undefined)
     payload.password = partial.password || null
+  if (includeFechaVigenciaColumn && partial.fechaVigencia !== undefined) {
+    payload.fecha_vigencia = partial.fechaVigencia.trim() || null
+  }
+  if (includeVisibleColumn && partial.visible !== undefined) {
+    payload.visible = partial.visible
+  }
   if (partial.prioritaria !== undefined)
     payload.prioritaria = partial.prioritaria
   if (partial.manana !== undefined) payload.manana = partial.manana
@@ -163,8 +239,72 @@ function mapAreaToDb(
 }
 
 class SupabaseAreaPriorizadaRepository implements IAreaPriorizadaRepository {
+  private supportsVisibleColumn: boolean | null = null
+  private supportsFechaVigenciaColumn: boolean | null = null
+
   isConfigured(): boolean {
     return isSupabaseConfigured()
+  }
+
+  private async fetchFallbackExtraMetaMap(): Promise<AreaExtraMetaMap> {
+    const localMap = getLocalExtraMetaMap()
+    if (!this.isConfigured()) return localMap
+    const rows = await supabaseSelect<{ id: string; mensaje: string }>(
+      "configuracion_mensajes",
+      `select=id,mensaje&id=eq.${VISIBILIDAD_CONFIG_ID}&limit=1`
+    )
+    const raw = rows?.[0]?.mensaje
+    if (!raw) return localMap
+    try {
+      const remoteMap = normalizeAreaExtraMetaMap(JSON.parse(raw) as unknown)
+      const merged: AreaExtraMetaMap = { ...localMap }
+      for (const [k, v] of Object.entries(remoteMap)) {
+        merged[k] = { ...merged[k], ...v }
+      }
+      setLocalExtraMetaMap(merged)
+      return merged
+    } catch {
+      return localMap
+    }
+  }
+
+  private async persistFallbackExtraMeta(
+    id: string,
+    patch: AreaExtraMeta | null
+  ): Promise<void> {
+    const current = await this.fetchFallbackExtraMetaMap()
+    const next: AreaExtraMetaMap = { ...current }
+    if (patch === null) {
+      delete next[id]
+    } else {
+      const merged: AreaExtraMeta = {
+        ...next[id],
+        ...patch,
+      }
+      const isDefaultVisible =
+        merged.visible === undefined || merged.visible === true
+      const isEmptyFecha = !merged.fechaVigencia?.trim()
+      if (isDefaultVisible && isEmptyFecha) {
+        delete next[id]
+      } else {
+        next[id] = {
+          ...(isDefaultVisible ? {} : { visible: false }),
+          ...(isEmptyFecha
+            ? {}
+            : { fechaVigencia: merged.fechaVigencia?.trim() }),
+        }
+      }
+    }
+    setLocalExtraMetaMap(next)
+    if (!this.isConfigured()) return
+    await supabaseUpsert("configuracion_mensajes", {
+      id: VISIBILIDAD_CONFIG_ID,
+      titulo: "Metadatos de Áreas Priorizadas",
+      mensaje: JSON.stringify(next),
+      mes_seleccionado: "ACTIVO",
+      descripcion:
+        "Respaldo de visibilidad y fecha de vigencia referencial de municipalidades",
+    })
   }
 
   async getAll(): Promise<AreaMonitoreo[] | null> {
@@ -174,17 +314,37 @@ class SupabaseAreaPriorizadaRepository implements IAreaPriorizadaRepository {
       "select=*&order=nombre.asc"
     )
     if (!rows) return null
+    const hasNativeVisible = rows.length > 0 && "visible" in rows[0]
+    const hasNativeFechaVigencia =
+      rows.length > 0 && "fecha_vigencia" in rows[0]
+    if (rows.length > 0) {
+      this.supportsVisibleColumn = hasNativeVisible
+      this.supportsFechaVigenciaColumn = hasNativeFechaVigencia
+    }
+    const fallbackMetaMap =
+      hasNativeVisible && hasNativeFechaVigencia
+        ? {}
+        : await this.fetchFallbackExtraMetaMap()
     const localRepite = getLocalRepiteMap()
     return rows.map((r) => {
       const cached = localRepite[r.id]
+      const extra = fallbackMetaMap[r.id]
       const manana = Boolean(r.manana)
       const tarde = Boolean(r.tarde)
       const noche = Boolean(r.noche)
+      const resolvedVisible = hasNativeVisible
+        ? r.visible !== false
+        : extra?.visible !== false
+      const resolvedFechaVigencia = hasNativeFechaVigencia
+        ? (r.fecha_vigencia ?? "")
+        : (extra?.fechaVigencia ?? "")
       return {
         id: r.id,
         nombre: r.nombre,
         cuenta: r.cuenta,
         password: r.password ?? "",
+        fechaVigencia: resolvedFechaVigencia,
+        visible: resolvedVisible,
         prioritaria: Boolean(r.prioritaria),
         manana,
         tarde,
@@ -213,34 +373,164 @@ class SupabaseAreaPriorizadaRepository implements IAreaPriorizadaRepository {
     area: Omit<AreaMonitoreo, "id">
   ): Promise<{ id: string } | null> {
     if (!this.isConfigured()) return null
-    const res = await supabaseInsert<{ id: string }>(
-      "areas_priorizadas",
-      mapAreaToDb(area, true)
-    )
-    if (res) {
-      updateLocalRepiteMap(res.id, area)
-      return res
+    const tryVisible = this.supportsVisibleColumn !== false
+    const tryFecha = this.supportsFechaVigenciaColumn !== false
+
+    if (tryVisible || tryFecha) {
+      const res = await supabaseInsert<{ id: string }>(
+        "areas_priorizadas",
+        mapAreaToDb(area, {
+          includeRepiteColumns: true,
+          includeVisibleColumn: tryVisible,
+          includeFechaVigenciaColumn: tryFecha,
+        })
+      )
+      if (res) {
+        updateLocalRepiteMap(res.id, area)
+        const fallbackPatch: AreaExtraMeta = {}
+        if (!tryVisible && area.visible === false) fallbackPatch.visible = false
+        if (!tryFecha && area.fechaVigencia?.trim()) {
+          fallbackPatch.fechaVigencia = area.fechaVigencia.trim()
+        }
+        if (Object.keys(fallbackPatch).length > 0) {
+          await this.persistFallbackExtraMeta(res.id, fallbackPatch)
+        }
+        return res
+      }
     }
+
+    const resWithoutOptional = await supabaseInsert<{ id: string }>(
+      "areas_priorizadas",
+      mapAreaToDb(area, {
+        includeRepiteColumns: true,
+        includeVisibleColumn: false,
+        includeFechaVigenciaColumn: false,
+      })
+    )
+    if (resWithoutOptional) {
+      updateLocalRepiteMap(resWithoutOptional.id, area)
+      if (area.visible === false || area.fechaVigencia?.trim()) {
+        await this.persistFallbackExtraMeta(resWithoutOptional.id, {
+          visible: area.visible,
+          fechaVigencia: area.fechaVigencia,
+        })
+      }
+      return resWithoutOptional
+    }
+
     const fallback = await supabaseInsert<{ id: string }>(
       "areas_priorizadas",
-      mapAreaToDb(area, false)
+      mapAreaToDb(area, {
+        includeRepiteColumns: false,
+        includeVisibleColumn: false,
+        includeFechaVigenciaColumn: false,
+      })
     )
-    if (fallback) updateLocalRepiteMap(fallback.id, area)
+    if (fallback) {
+      updateLocalRepiteMap(fallback.id, area)
+      if (area.visible === false || area.fechaVigencia?.trim()) {
+        await this.persistFallbackExtraMeta(fallback.id, {
+          visible: area.visible,
+          fechaVigencia: area.fechaVigencia,
+        })
+      }
+    }
     return fallback
   }
 
   async update(id: string, partial: Partial<AreaMonitoreo>): Promise<void> {
     updateLocalRepiteMap(id, partial)
-    if (!this.isConfigured()) return
-    const payloadWithRepite = mapAreaToDb(partial, true)
-    const updated = await supabaseUpdate(
+    if (!this.isConfigured()) {
+      if (
+        partial.visible !== undefined ||
+        partial.fechaVigencia !== undefined
+      ) {
+        await this.persistFallbackExtraMeta(id, {
+          ...(partial.visible !== undefined
+            ? { visible: partial.visible }
+            : {}),
+          ...(partial.fechaVigencia !== undefined
+            ? { fechaVigencia: partial.fechaVigencia }
+            : {}),
+        })
+      }
+      return
+    }
+
+    const tryVisible = this.supportsVisibleColumn !== false
+    const tryFecha = this.supportsFechaVigenciaColumn !== false
+
+    if (tryVisible || tryFecha) {
+      const payloadFull = mapAreaToDb(partial, {
+        includeRepiteColumns: true,
+        includeVisibleColumn: tryVisible,
+        includeFechaVigenciaColumn: tryFecha,
+      })
+      if (Object.keys(payloadFull).length > 0) {
+        const updated = await supabaseUpdate(
+          "areas_priorizadas",
+          "id",
+          id,
+          payloadFull
+        )
+        if (updated) {
+          if (tryVisible && partial.visible !== undefined) {
+            this.supportsVisibleColumn = true
+          }
+          if (tryFecha && partial.fechaVigencia !== undefined) {
+            this.supportsFechaVigenciaColumn = true
+          }
+          const missingFallback: AreaExtraMeta = {}
+          if (!tryVisible && partial.visible !== undefined) {
+            missingFallback.visible = partial.visible
+          }
+          if (!tryFecha && partial.fechaVigencia !== undefined) {
+            missingFallback.fechaVigencia = partial.fechaVigencia
+          }
+          if (Object.keys(missingFallback).length > 0) {
+            await this.persistFallbackExtraMeta(id, missingFallback)
+          }
+          return
+        }
+      }
+      if (partial.visible !== undefined && partial.fechaVigencia === undefined) {
+        this.supportsVisibleColumn = false
+      } else if (
+        partial.fechaVigencia !== undefined &&
+        partial.visible === undefined
+      ) {
+        this.supportsFechaVigenciaColumn = false
+      }
+    }
+
+    if (partial.visible !== undefined || partial.fechaVigencia !== undefined) {
+      await this.persistFallbackExtraMeta(id, {
+        ...(partial.visible !== undefined ? { visible: partial.visible } : {}),
+        ...(partial.fechaVigencia !== undefined
+          ? { fechaVigencia: partial.fechaVigencia }
+          : {}),
+      })
+    }
+
+    const payloadWithoutOptional = mapAreaToDb(partial, {
+      includeRepiteColumns: true,
+      includeVisibleColumn: false,
+      includeFechaVigenciaColumn: false,
+    })
+    if (Object.keys(payloadWithoutOptional).length === 0) return
+
+    const updatedWithoutOptional = await supabaseUpdate(
       "areas_priorizadas",
       "id",
       id,
-      payloadWithRepite
+      payloadWithoutOptional
     )
-    if (!updated) {
-      const basePayload = mapAreaToDb(partial, false)
+    if (!updatedWithoutOptional) {
+      const basePayload = mapAreaToDb(partial, {
+        includeRepiteColumns: false,
+        includeVisibleColumn: false,
+        includeFechaVigenciaColumn: false,
+      })
       if (Object.keys(basePayload).length > 0) {
         await supabaseUpdate("areas_priorizadas", "id", id, basePayload)
       }
@@ -248,6 +538,12 @@ class SupabaseAreaPriorizadaRepository implements IAreaPriorizadaRepository {
   }
 
   async delete(id: string): Promise<void> {
+    if (
+      this.supportsVisibleColumn === false ||
+      this.supportsFechaVigenciaColumn === false
+    ) {
+      void this.persistFallbackExtraMeta(id, null)
+    }
     if (!this.isConfigured()) return
     await supabaseDelete("areas_priorizadas", "id", id)
   }
@@ -285,18 +581,34 @@ class SupabaseAreaPriorizadaRepository implements IAreaPriorizadaRepository {
   }
 
   subscribe(onChange: (rows: AreaMonitoreo[]) => void): () => void {
-    return supabaseSubscribeTable("areas_priorizadas", () => {
+    const refresh = () => {
       const versionBeforeFetch = getTableWriteVersion("areas_priorizadas")
+      const configVerBefore = getTableWriteVersion("configuracion_mensajes")
       void this.getAll().then((rows) => {
         if (
           rows &&
           !isTableWriteBusy("areas_priorizadas") &&
-          getTableWriteVersion("areas_priorizadas") === versionBeforeFetch
+          !isTableWriteBusy("configuracion_mensajes") &&
+          getTableWriteVersion("areas_priorizadas") === versionBeforeFetch &&
+          getTableWriteVersion("configuracion_mensajes") === configVerBefore
         ) {
           onChange(rows)
         }
       })
+    }
+    const unsubAreas = supabaseSubscribeTable("areas_priorizadas", refresh)
+    const unsubConfig = supabaseSubscribeTable("configuracion_mensajes", () => {
+      if (
+        this.supportsVisibleColumn === false ||
+        this.supportsFechaVigenciaColumn === false
+      ) {
+        refresh()
+      }
     })
+    return () => {
+      unsubAreas()
+      unsubConfig()
+    }
   }
 }
 
@@ -859,5 +1171,994 @@ class SupabaseTeltonikaConfigRepository implements ITeltonikaConfigRepository {
 
 export const teltonikaConfigRepository: ITeltonikaConfigRepository =
   new SupabaseTeltonikaConfigRepository()
+
+// ----------------------------------------------------------------------------
+// 7. Repositorio de Inventario de Equipos, Estados (Pool) y Generador de Tipos
+// ----------------------------------------------------------------------------
+export const DEFAULT_TIPOS_CONFIG: TipoEquipoConfig[] = [
+  { nombre: "FMB920", modo: "serial" },
+  { nombre: "FMC920", modo: "serial" },
+  { nombre: "FMC130", modo: "serial" },
+  { nombre: "FTC134", modo: "serial" },
+  { nombre: "EYE SENSOR", modo: "serial" },
+  { nombre: "SENSOR TEMP", modo: "serial" },
+  { nombre: "CABLES", modo: "cantidad" },
+  { nombre: "CAMARA BALA", modo: "cantidad" },
+  { nombre: "DASH CAM", modo: "cantidad" },
+  { nombre: "VARILLAS", modo: "cantidad" },
+  { nombre: "SD", modo: "cantidad" },
+]
+
+export function formatInventarioCodigo(sequence: number): string {
+  return `COD.${String(Math.max(0, sequence)).padStart(5, "0")}`
+}
+
+export function stripCodigoPrefix(raw: string): string {
+  return raw.trim().replace(/^cod\.?\s*/i, "")
+}
+
+export function ensureCodigoWithPrefix(raw: string): string {
+  const body = stripCodigoPrefix(raw)
+  if (!body) return ""
+  if (/^\d+$/.test(body)) {
+    const parsed = Number.parseInt(body, 10)
+    return formatInventarioCodigo(Number.isFinite(parsed) ? parsed : 0)
+  }
+  return `COD.${body.toUpperCase()}`
+}
+
+export function extractInventarioCodigoSeq(codigo: string): number {
+  const match = codigo.trim().match(/(\d+)$/)
+  if (!match) return 0
+  const parsed = Number.parseInt(match[1], 10)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+export function getMaxInventarioCodigoSeq(
+  items: Pick<InventarioEquipo, "codigo">[]
+): number {
+  let max = 0
+  for (const item of items) {
+    const seq = extractInventarioCodigoSeq(item.codigo)
+    if (seq > max) max = seq
+  }
+  return max
+}
+
+export interface CodigoSequencePattern {
+  prefix: string
+  startSeq: number
+  padLength: number
+}
+
+export function parseStartingCodigo(
+  rawInput: string,
+  fallbackNextSeq: number
+): CodigoSequencePattern {
+  const body = stripCodigoPrefix(rawInput)
+  if (!body) {
+    return {
+      prefix: "COD.",
+      startSeq: Math.max(1, fallbackNextSeq),
+      padLength: 5,
+    }
+  }
+  if (/^\d+$/.test(body)) {
+    const parsed = Number.parseInt(body, 10)
+    return {
+      prefix: "COD.",
+      startSeq: Number.isFinite(parsed) ? Math.max(0, parsed) : fallbackNextSeq,
+      padLength: Math.max(5, body.length),
+    }
+  }
+  const match = body.match(/^(.*?)(\d+)$/)
+  if (match) {
+    const parsed = Number.parseInt(match[2], 10)
+    return {
+      prefix: `COD.${match[1].toUpperCase()}`,
+      startSeq: Number.isFinite(parsed) ? Math.max(0, parsed) : fallbackNextSeq,
+      padLength: Math.max(1, match[2].length),
+    }
+  }
+  return {
+    prefix: "COD.",
+    startSeq: Math.max(1, fallbackNextSeq),
+    padLength: 5,
+  }
+}
+
+export function buildSequentialCodigo(
+  pattern: CodigoSequencePattern,
+  offset: number
+): string {
+  return `${pattern.prefix}${String(
+    Math.max(0, pattern.startSeq + offset)
+  ).padStart(pattern.padLength, "0")}`
+}
+
+const INVENTARIO_TIPOS_ROW_ID = "inventario_tipos_equipo"
+const INVENTARIO_FALLBACK_ROW_ID = "inventario_equipos_data"
+const INVENTARIO_LOCAL_ITEMS_KEY = "satelcom_inventario_items_v2"
+
+type InventarioEquipoRow = {
+  id: string
+  tipo_equipo: string
+  modo: ModoControlTipo
+  imei: string
+  fecha_ingreso: string
+  codigo: string
+  estado: EstadoInventario
+  cantidad_disponible: number
+  cantidad_asignada: number
+  placa: string | null
+  cliente: string | null
+  fecha_asignacion: string | null
+}
+
+function normalizeTiposConfigList(raw: unknown): TipoEquipoConfig[] {
+  if (!Array.isArray(raw)) return DEFAULT_TIPOS_CONFIG
+  const seen = new Set<string>()
+  const result: TipoEquipoConfig[] = []
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const clean = entry.trim()
+      if (!clean) continue
+      const key = clean.toUpperCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push({ nombre: clean, modo: "serial" })
+    } else if (entry && typeof entry === "object") {
+      const obj = entry as { nombre?: unknown; modo?: unknown }
+      if (typeof obj.nombre !== "string") continue
+      const clean = obj.nombre.trim()
+      if (!clean) continue
+      const key = clean.toUpperCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      const modo: ModoControlTipo =
+        obj.modo === "cantidad" ? "cantidad" : "serial"
+      result.push({ nombre: clean, modo })
+    }
+  }
+  return result
+}
+
+function parseTiposConfigJson(raw: string | undefined): TipoEquipoConfig[] {
+  if (!raw) return DEFAULT_TIPOS_CONFIG
+  try {
+    const parsed = JSON.parse(raw) as { tipos?: unknown } | unknown[]
+    if (Array.isArray(parsed)) return normalizeTiposConfigList(parsed)
+    if (parsed && typeof parsed === "object" && "tipos" in parsed) {
+      return normalizeTiposConfigList(parsed.tipos)
+    }
+    return DEFAULT_TIPOS_CONFIG
+  } catch {
+    return DEFAULT_TIPOS_CONFIG
+  }
+}
+
+function normalizeEquipoRecord(raw: Partial<InventarioEquipo> & { id: string }): InventarioEquipo {
+  const modo: ModoControlTipo = raw.modo === "cantidad" ? "cantidad" : "serial"
+  const estado: EstadoInventario =
+    raw.estado === "Asignado" ? "Asignado" : "Disponible"
+
+  let cantidadDisponible: number
+  let cantidadAsignada: number
+
+  if (modo === "cantidad") {
+    cantidadDisponible = Math.max(0, Number(raw.cantidadDisponible ?? 0) || 0)
+    cantidadAsignada = Math.max(0, Number(raw.cantidadAsignada ?? 0) || 0)
+  } else {
+    cantidadDisponible = estado === "Disponible" ? 1 : 0
+    cantidadAsignada = estado === "Asignado" ? 1 : 0
+  }
+
+  const fechaIngreso = String(raw.fechaIngreso ?? "").trim()
+  const rawFechaAsig = String(raw.fechaAsignacion ?? "").trim()
+  const tieneAsignados =
+    modo === "cantidad" ? cantidadAsignada > 0 : estado === "Asignado"
+
+  return {
+    id: raw.id,
+    codigo: String(raw.codigo ?? "").trim(),
+    tipoEquipo: String(raw.tipoEquipo ?? "").trim(),
+    modo,
+    imei: modo === "cantidad" ? "-" : String(raw.imei ?? "").trim(),
+    fechaIngreso,
+    estado:
+      modo === "cantidad"
+        ? cantidadDisponible > 0
+          ? "Disponible"
+          : "Asignado"
+        : estado,
+    cantidadDisponible,
+    cantidadAsignada,
+    placa: String(raw.placa ?? "").trim(),
+    cliente: String(raw.cliente ?? "").trim(),
+    fechaAsignacion: tieneAsignados ? rawFechaAsig || fechaIngreso : "",
+  }
+}
+
+function mapDbRowToEquipo(r: InventarioEquipoRow): InventarioEquipo {
+  return normalizeEquipoRecord({
+    id: r.id,
+    codigo: r.codigo ?? "",
+    tipoEquipo: r.tipo_equipo,
+    modo: r.modo === "cantidad" ? "cantidad" : "serial",
+    imei: r.imei ?? "-",
+    fechaIngreso: r.fecha_ingreso,
+    estado: r.estado === "Asignado" ? "Asignado" : "Disponible",
+    cantidadDisponible: Number(r.cantidad_disponible ?? 1),
+    cantidadAsignada: Number(r.cantidad_asignada ?? 0),
+    placa: r.placa ?? "",
+    cliente: r.cliente ?? "",
+    fechaAsignacion: r.fecha_asignacion ?? "",
+  })
+}
+
+function mapEquipoToDbPayload(item: InventarioEquipo): Record<string, unknown> {
+  return {
+    id: item.id,
+    tipo_equipo: item.tipoEquipo,
+    modo: item.modo,
+    imei: item.imei,
+    fecha_ingreso: item.fechaIngreso,
+    codigo: item.codigo,
+    estado: item.estado,
+    cantidad_disponible: item.cantidadDisponible,
+    cantidad_asignada: item.cantidadAsignada,
+    placa: item.placa,
+    cliente: item.cliente,
+    fecha_asignacion: item.fechaAsignacion || null,
+  }
+}
+
+function parseFallbackItemsJson(raw: string | undefined): InventarioEquipo[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter(
+        (r): r is Partial<InventarioEquipo> & { id: string } =>
+          Boolean(r) &&
+          typeof r === "object" &&
+          typeof (r as InventarioEquipo).id === "string"
+      )
+      .map(normalizeEquipoRecord)
+  } catch {
+    return []
+  }
+}
+
+function readLocalInventarioCache(): InventarioEquipo[] {
+  if (typeof window === "undefined") return []
+  try {
+    const raw =
+      window.localStorage.getItem(INVENTARIO_LOCAL_ITEMS_KEY) ??
+      window.localStorage.getItem("satelcom_inventario_items_v1")
+    return raw ? parseFallbackItemsJson(raw) : []
+  } catch {
+    return []
+  }
+}
+
+function writeLocalInventarioCache(items: InventarioEquipo[]): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(
+      INVENTARIO_LOCAL_ITEMS_KEY,
+      JSON.stringify(items)
+    )
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function generateClientUuid(): string {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
+    return crypto.randomUUID()
+  }
+  return `inv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function dedupeEquiposById(items: InventarioEquipo[]): InventarioEquipo[] {
+  const seen = new Set<string>()
+  const out: InventarioEquipo[] = []
+  for (const it of items) {
+    if (!it.id || seen.has(it.id)) continue
+    seen.add(it.id)
+    out.push(it)
+  }
+  return out
+}
+
+async function insertEquiposInChunks(
+  items: InventarioEquipo[]
+): Promise<InventarioEquipoRow[] | null> {
+  if (items.length === 0) return []
+  const CHUNK_SIZE = 200
+  const allInserted: InventarioEquipoRow[] = []
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const chunk = items.slice(i, i + CHUNK_SIZE).map(mapEquipoToDbPayload)
+    const insertedChunk = await supabaseInsertMany<InventarioEquipoRow>(
+      "inventario_equipos",
+      chunk
+    )
+    if (!insertedChunk) return null
+    allInserted.push(...insertedChunk)
+  }
+  return allInserted
+}
+
+class SupabaseInventarioRepository implements IInventarioRepository {
+  private useTableBackend: boolean | null = null
+
+  isConfigured(): boolean {
+    return isSupabaseConfigured()
+  }
+
+  private async saveFallbackList(items: InventarioEquipo[]): Promise<void> {
+    writeLocalInventarioCache(items)
+    await mensajeConfigRepository.save({
+      id: INVENTARIO_FALLBACK_ROW_ID,
+      titulo: "Inventario de Equipos SATELCOM",
+      mensaje: JSON.stringify(items),
+      descripcion:
+        "Respaldo sincronizado de inventario cuando la tabla inventario_equipos aún no tiene las columnas extendidas",
+    })
+  }
+
+  async getAll(): Promise<InventarioEquipo[]> {
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const rows = await supabaseSelect<InventarioEquipoRow>(
+        "inventario_equipos",
+        "select=id,tipo_equipo,modo,imei,fecha_ingreso,codigo,estado,cantidad_disponible,cantidad_asignada,placa,cliente,fecha_asignacion&order=fecha_ingreso.desc,created_at.desc"
+      )
+      if (rows) {
+        this.useTableBackend = true
+        if (rows.length === 0) {
+          // Si recién se creó la tabla SQL en Supabase y había datos previos en el respaldo, migrarlos una sola vez
+          const fallbackRow = await mensajeConfigRepository.getById(
+            INVENTARIO_FALLBACK_ROW_ID
+          )
+          const pendingFallback = fallbackRow
+            ? parseFallbackItemsJson(fallbackRow.mensaje)
+            : []
+          if (pendingFallback.length > 0) {
+            const uuidRegex =
+              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+            const normalizedForDb = pendingFallback.map((it) => ({
+              ...it,
+              id: uuidRegex.test(it.id) ? it.id : generateClientUuid(),
+            }))
+            const migrated = await supabaseInsertMany<InventarioEquipoRow>(
+              "inventario_equipos",
+              normalizedForDb.map(mapEquipoToDbPayload)
+            )
+            if (migrated && migrated.length > 0) {
+              await this.saveFallbackList([])
+              const mappedMigrated = migrated.map(mapDbRowToEquipo)
+              writeLocalInventarioCache(mappedMigrated)
+              return mappedMigrated
+            }
+          }
+        }
+        const mapped = rows.map(mapDbRowToEquipo)
+        writeLocalInventarioCache(mapped)
+        return mapped
+      }
+      this.useTableBackend = false
+    }
+
+    const fallbackRow = await mensajeConfigRepository.getById(
+      INVENTARIO_FALLBACK_ROW_ID
+    )
+    if (fallbackRow) {
+      const items = parseFallbackItemsJson(fallbackRow.mensaje)
+      writeLocalInventarioCache(items)
+      return items
+    }
+
+    return readLocalInventarioCache()
+  }
+
+  async createManySerial(
+    items: NuevoEquipoSerialInput[]
+  ): Promise<InventarioEquipo[]> {
+    if (items.length === 0) return []
+
+    const existing = await this.getAll()
+    const baseSeq = Math.max(
+      getMaxInventarioCodigoSeq(existing),
+      existing.length
+    )
+
+    let autoCounter = 0
+    const prepared: InventarioEquipo[] = items.map((item) => {
+      const estado: EstadoInventario =
+        item.estado === "Asignado" ? "Asignado" : "Disponible"
+      const manualCode = ensureCodigoWithPrefix(item.codigo ?? "")
+      const finalCode = manualCode
+        ? manualCode
+        : formatInventarioCodigo(baseSeq + ++autoCounter)
+      return normalizeEquipoRecord({
+        id: generateClientUuid(),
+        codigo: finalCode,
+        tipoEquipo: item.tipoEquipo.trim(),
+        modo: "serial",
+        imei: item.imei.trim(),
+        fechaIngreso: item.fechaIngreso.trim(),
+        estado,
+        cantidadDisponible: estado === "Disponible" ? 1 : 0,
+        cantidadAsignada: estado === "Asignado" ? 1 : 0,
+        placa: estado === "Asignado" ? (item.placa?.trim() ?? "") : "",
+        cliente: estado === "Asignado" ? (item.cliente?.trim() ?? "") : "",
+        fechaAsignacion:
+          estado === "Asignado"
+            ? (item.fechaAsignacion?.trim() || item.fechaIngreso.trim())
+            : "",
+      })
+    })
+
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const inserted = await insertEquiposInChunks(prepared)
+      if (inserted) {
+        this.useTableBackend = true
+        const mapped = inserted.map(mapDbRowToEquipo)
+        writeLocalInventarioCache(dedupeEquiposById([...mapped, ...existing]))
+        return mapped
+      }
+      this.useTableBackend = false
+    }
+
+    const merged = dedupeEquiposById([...prepared, ...existing])
+    await this.saveFallbackList(merged)
+    return prepared
+  }
+
+  async saveMixedBatch(input: {
+    serialItems: NuevoEquipoSerialInput[]
+    cantidadItems: NuevoCantidadBatchInput[]
+  }): Promise<{ all: InventarioEquipo[]; createdSerialIds: string[] }> {
+    const existing = await this.getAll()
+    if (
+      input.serialItems.length === 0 &&
+      input.cantidadItems.length === 0
+    ) {
+      return { all: existing, createdSerialIds: [] }
+    }
+
+    const workingExisting = [...existing]
+    let nextSeqCounter = Math.max(
+      getMaxInventarioCodigoSeq(workingExisting),
+      workingExisting.length
+    )
+
+    // 1. Preparar todas las unidades seriales
+    const preparedSerials: InventarioEquipo[] = input.serialItems.map(
+      (item) => {
+        const estado: EstadoInventario =
+          item.estado === "Asignado" ? "Asignado" : "Disponible"
+        const manualCode = ensureCodigoWithPrefix(item.codigo ?? "")
+        const finalCode = manualCode
+          ? manualCode
+          : formatInventarioCodigo(++nextSeqCounter)
+        if (manualCode) {
+          const mSeq = extractInventarioCodigoSeq(manualCode)
+          if (mSeq > nextSeqCounter) nextSeqCounter = mSeq
+        }
+        return normalizeEquipoRecord({
+          id: generateClientUuid(),
+          codigo: finalCode,
+          tipoEquipo: item.tipoEquipo.trim(),
+          modo: "serial",
+          imei: item.imei.trim(),
+          fechaIngreso: item.fechaIngreso.trim(),
+          estado,
+          cantidadDisponible: estado === "Disponible" ? 1 : 0,
+          cantidadAsignada: estado === "Asignado" ? 1 : 0,
+          placa: estado === "Asignado" ? (item.placa?.trim() ?? "") : "",
+          cliente: estado === "Asignado" ? (item.cliente?.trim() ?? "") : "",
+          fechaAsignacion:
+            estado === "Asignado"
+              ? (item.fechaAsignacion?.trim() || item.fechaIngreso.trim())
+              : "",
+        })
+      }
+    )
+
+    // 2. Consolidar e integrar todas las entradas por cantidad en una sola pasada
+    const newQtyRecords: InventarioEquipo[] = []
+    const updatedQtyPoolRows: InventarioEquipo[] = []
+
+    for (const qtyItem of input.cantidadItems) {
+      const addQty = Math.max(0, Math.floor(qtyItem.cantidad))
+      if (addQty <= 0) continue
+      const cleanTipo = qtyItem.tipoEquipo.trim()
+      const esAsignado = qtyItem.estadoInicial === "Asignado"
+
+      if (!esAsignado) {
+        // Buscar si ya existe en workingExisting o en newQtyRecords una fila pool disponible para ese tipo
+        const existingPoolIdx = workingExisting.findIndex(
+          (it) =>
+            it.modo === "cantidad" &&
+            it.cantidadAsignada === 0 &&
+            it.tipoEquipo.toLowerCase() === cleanTipo.toLowerCase()
+        )
+        if (existingPoolIdx >= 0) {
+          const current = workingExisting[existingPoolIdx]
+          const updatedPool: InventarioEquipo = {
+            ...current,
+            cantidadDisponible: current.cantidadDisponible + addQty,
+            fechaIngreso: qtyItem.fechaIngreso.trim() || current.fechaIngreso,
+            estado: "Disponible",
+          }
+          workingExisting[existingPoolIdx] = updatedPool
+          const alreadyTrackedIdx = updatedQtyPoolRows.findIndex(
+            (u) => u.id === updatedPool.id
+          )
+          if (alreadyTrackedIdx >= 0) {
+            updatedQtyPoolRows[alreadyTrackedIdx] = updatedPool
+          } else {
+            updatedQtyPoolRows.push(updatedPool)
+          }
+          continue
+        }
+
+        const pendingNewPool = newQtyRecords.find(
+          (it) =>
+            it.cantidadAsignada === 0 &&
+            it.tipoEquipo.toLowerCase() === cleanTipo.toLowerCase()
+        )
+        if (pendingNewPool) {
+          pendingNewPool.cantidadDisponible += addQty
+          pendingNewPool.fechaIngreso =
+            qtyItem.fechaIngreso.trim() || pendingNewPool.fechaIngreso
+          continue
+        }
+      }
+
+      const manualCode = ensureCodigoWithPrefix(qtyItem.codigo ?? "")
+      const finalCode = manualCode
+        ? manualCode
+        : formatInventarioCodigo(++nextSeqCounter)
+      if (manualCode) {
+        const mSeq = extractInventarioCodigoSeq(manualCode)
+        if (mSeq > nextSeqCounter) nextSeqCounter = mSeq
+      }
+
+      newQtyRecords.push(
+        normalizeEquipoRecord({
+          id: generateClientUuid(),
+          codigo: finalCode,
+          tipoEquipo: cleanTipo,
+          modo: "cantidad",
+          imei: "-",
+          fechaIngreso: qtyItem.fechaIngreso.trim(),
+          estado: esAsignado ? "Asignado" : "Disponible",
+          cantidadDisponible: esAsignado ? 0 : addQty,
+          cantidadAsignada: esAsignado ? addQty : 0,
+          placa: "",
+          cliente: "",
+          fechaAsignacion: esAsignado ? qtyItem.fechaIngreso.trim() : "",
+        })
+      )
+    }
+
+    const recordsToInsert = [...preparedSerials, ...newQtyRecords]
+    const createdSerialIds = preparedSerials.map((s) => s.id)
+
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      let tableOk = true
+      for (const poolRow of updatedQtyPoolRows) {
+        const res = await supabaseUpdate(
+          "inventario_equipos",
+          "id",
+          poolRow.id,
+          {
+            cantidad_disponible: poolRow.cantidadDisponible,
+            fecha_ingreso: poolRow.fechaIngreso,
+            estado: "Disponible",
+          }
+        )
+        if (!res) {
+          tableOk = false
+          break
+        }
+      }
+
+      if (tableOk && recordsToInsert.length > 0) {
+        const inserted = await insertEquiposInChunks(recordsToInsert)
+        if (!inserted) tableOk = false
+      }
+
+      if (tableOk) {
+        this.useTableBackend = true
+        const finalList = dedupeEquiposById([
+          ...recordsToInsert,
+          ...workingExisting,
+        ])
+        writeLocalInventarioCache(finalList)
+        return { all: finalList, createdSerialIds }
+      }
+      this.useTableBackend = false
+    }
+
+    const merged = dedupeEquiposById([
+      ...recordsToInsert,
+      ...workingExisting,
+    ])
+    await this.saveFallbackList(merged)
+    return { all: merged, createdSerialIds }
+  }
+
+  async addCantidadStock(input: {
+    tipoEquipo: string
+    cantidad: number
+    fechaIngreso: string
+    estadoInicial?: EstadoInventario
+    codigo?: string
+    placa?: string
+    cliente?: string
+    fechaAsignacion?: string
+  }): Promise<InventarioEquipo[]> {
+    const addQty = Math.max(0, Math.floor(input.cantidad))
+    if (addQty <= 0) return this.getAll()
+
+    const cleanTipo = input.tipoEquipo.trim()
+    const esAsignado = input.estadoInicial === "Asignado"
+    const existing = await this.getAll()
+
+    // Si es stock disponible (sin asignar), consolidar en la fila pool disponible de ese tipo
+    const foundPool = !esAsignado
+      ? existing.find(
+          (item) =>
+            item.modo === "cantidad" &&
+            item.cantidadAsignada === 0 &&
+            item.tipoEquipo.toLowerCase() === cleanTipo.toLowerCase()
+        )
+      : undefined
+
+    if (foundPool) {
+      const nextDisp = foundPool.cantidadDisponible + addQty
+      await this.update(foundPool.id, {
+        cantidadDisponible: nextDisp,
+        fechaIngreso: input.fechaIngreso.trim() || foundPool.fechaIngreso,
+        estado: "Disponible",
+      })
+
+      return existing.map((item) =>
+        item.id === foundPool.id
+          ? {
+              ...item,
+              cantidadDisponible: nextDisp,
+              fechaIngreso: input.fechaIngreso.trim() || item.fechaIngreso,
+              estado: "Disponible",
+            }
+          : item
+      )
+    }
+
+    const baseSeq = Math.max(
+      getMaxInventarioCodigoSeq(existing),
+      existing.length
+    )
+    const manualCode = ensureCodigoWithPrefix(input.codigo ?? "")
+    const newRecord = normalizeEquipoRecord({
+      id: generateClientUuid(),
+      codigo: manualCode || formatInventarioCodigo(baseSeq + 1),
+      tipoEquipo: cleanTipo,
+      modo: "cantidad",
+      imei: "-",
+      fechaIngreso: input.fechaIngreso.trim(),
+      estado: esAsignado ? "Asignado" : "Disponible",
+      cantidadDisponible: esAsignado ? 0 : addQty,
+      cantidadAsignada: esAsignado ? addQty : 0,
+      placa: esAsignado ? (input.placa?.trim() ?? "") : "",
+      cliente: esAsignado ? (input.cliente?.trim() ?? "") : "",
+      fechaAsignacion: esAsignado
+        ? (input.fechaAsignacion?.trim() || input.fechaIngreso.trim())
+        : "",
+    })
+
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const inserted = await supabaseInsertMany<InventarioEquipoRow>(
+        "inventario_equipos",
+        [mapEquipoToDbPayload(newRecord)]
+      )
+      if (inserted && inserted[0]) {
+        this.useTableBackend = true
+        const next = [mapDbRowToEquipo(inserted[0]), ...existing]
+        writeLocalInventarioCache(next)
+        return next
+      }
+      this.useTableBackend = false
+    }
+
+    const merged = [newRecord, ...existing]
+    await this.saveFallbackList(merged)
+    return merged
+  }
+
+  async setSerialEstado(
+    id: string,
+    estado: EstadoInventario,
+    destino?: { placa: string; cliente: string; fechaAsignacion: string }
+  ): Promise<void> {
+    await this.update(id, {
+      estado,
+      cantidadDisponible: estado === "Disponible" ? 1 : 0,
+      cantidadAsignada: estado === "Asignado" ? 1 : 0,
+      placa: estado === "Asignado" ? (destino?.placa.trim() ?? "") : "",
+      cliente: estado === "Asignado" ? (destino?.cliente.trim() ?? "") : "",
+      fechaAsignacion:
+        estado === "Asignado" ? (destino?.fechaAsignacion.trim() ?? "") : "",
+    })
+  }
+
+  async asignarCantidadADestino(
+    sourceId: string,
+    input: {
+      cantidad: number
+      placa: string
+      cliente: string
+      fechaAsignacion: string
+    }
+  ): Promise<InventarioEquipo[]> {
+    const qty = Math.max(0, Math.floor(input.cantidad))
+    const existing = await this.getAll()
+    if (qty <= 0) return existing
+
+    const source = existing.find((item) => item.id === sourceId)
+    if (!source || source.modo !== "cantidad" || source.cantidadDisponible <= 0) {
+      return existing
+    }
+
+    const move = Math.min(qty, source.cantidadDisponible)
+    const remainingDisp = source.cantidadDisponible - move
+
+    // Actualizar o eliminar la fila de pool disponible si quedó en 0 y no tenía asignados previos
+    if (remainingDisp === 0 && source.cantidadAsignada === 0) {
+      await this.delete(source.id)
+    } else {
+      await this.update(source.id, {
+        cantidadDisponible: remainingDisp,
+        estado: remainingDisp > 0 ? "Disponible" : "Asignado",
+      })
+    }
+
+    const baseSeq = Math.max(
+      getMaxInventarioCodigoSeq(existing),
+      existing.length
+    )
+    const cleanFechaAsig = input.fechaAsignacion.trim() || source.fechaIngreso
+    const assignedRecord = normalizeEquipoRecord({
+      id: generateClientUuid(),
+      codigo: formatInventarioCodigo(baseSeq + 1),
+      tipoEquipo: source.tipoEquipo,
+      modo: "cantidad",
+      imei: "-",
+      fechaIngreso: source.fechaIngreso,
+      estado: "Asignado",
+      cantidadDisponible: 0,
+      cantidadAsignada: move,
+      placa: input.placa.trim(),
+      cliente: input.cliente.trim(),
+      fechaAsignacion: cleanFechaAsig,
+    })
+
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const inserted = await supabaseInsertMany<InventarioEquipoRow>(
+        "inventario_equipos",
+        [mapEquipoToDbPayload(assignedRecord)]
+      )
+      if (inserted && inserted[0]) {
+        this.useTableBackend = true
+        return this.getAll()
+      }
+      this.useTableBackend = false
+    }
+
+    const refreshed = await this.getAll()
+    const merged = [assignedRecord, ...refreshed]
+    await this.saveFallbackList(merged)
+    return merged
+  }
+
+  async devolverCantidadADisponible(
+    assignedId: string,
+    cantidad: number
+  ): Promise<InventarioEquipo[]> {
+    const qty = Math.max(0, Math.floor(cantidad))
+    const existing = await this.getAll()
+    if (qty <= 0) return existing
+
+    const assignedRow = existing.find((item) => item.id === assignedId)
+    if (
+      !assignedRow ||
+      assignedRow.modo !== "cantidad" ||
+      assignedRow.cantidadAsignada <= 0
+    ) {
+      return existing
+    }
+
+    const move = Math.min(qty, assignedRow.cantidadAsignada)
+    const remainingAsig = assignedRow.cantidadAsignada - move
+
+    if (remainingAsig === 0 && assignedRow.cantidadDisponible === 0) {
+      await this.delete(assignedRow.id)
+    } else {
+      await this.update(assignedRow.id, {
+        cantidadAsignada: remainingAsig,
+        estado: assignedRow.cantidadDisponible > 0 ? "Disponible" : "Asignado",
+      })
+    }
+
+    return this.addCantidadStock({
+      tipoEquipo: assignedRow.tipoEquipo,
+      cantidad: move,
+      fechaIngreso: assignedRow.fechaIngreso,
+      estadoInicial: "Disponible",
+    })
+  }
+
+  async update(
+    id: string,
+    partial: Partial<Omit<InventarioEquipo, "id">>
+  ): Promise<void> {
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const payload: Record<string, unknown> = {}
+      if (partial.tipoEquipo !== undefined)
+        payload.tipo_equipo = partial.tipoEquipo.trim()
+      if (partial.modo !== undefined) payload.modo = partial.modo
+      if (partial.imei !== undefined) payload.imei = partial.imei.trim()
+      if (partial.fechaIngreso !== undefined)
+        payload.fecha_ingreso = partial.fechaIngreso.trim()
+      if (partial.codigo !== undefined) payload.codigo = partial.codigo.trim()
+      if (partial.estado !== undefined) payload.estado = partial.estado
+      if (partial.cantidadDisponible !== undefined)
+        payload.cantidad_disponible = partial.cantidadDisponible
+      if (partial.cantidadAsignada !== undefined)
+        payload.cantidad_asignada = partial.cantidadAsignada
+      if (partial.placa !== undefined) payload.placa = partial.placa.trim()
+      if (partial.cliente !== undefined)
+        payload.cliente = partial.cliente.trim()
+      if (partial.fechaAsignacion !== undefined)
+        payload.fecha_asignacion = partial.fechaAsignacion.trim() || null
+
+      const updated = await supabaseUpdate(
+        "inventario_equipos",
+        "id",
+        id,
+        payload
+      )
+      if (updated) {
+        this.useTableBackend = true
+        const current = readLocalInventarioCache().map((item) =>
+          item.id === id ? normalizeEquipoRecord({ ...item, ...partial }) : item
+        )
+        writeLocalInventarioCache(current)
+        return
+      }
+    }
+
+    const existing = await this.getAll()
+    const next = existing.map((item) =>
+      item.id === id ? normalizeEquipoRecord({ ...item, ...partial }) : item
+    )
+    await this.saveFallbackList(next)
+  }
+
+  async delete(id: string): Promise<void> {
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const deleted = await supabaseDelete("inventario_equipos", "id", id)
+      if (deleted) {
+        this.useTableBackend = true
+        const next = readLocalInventarioCache().filter((item) => item.id !== id)
+        writeLocalInventarioCache(next)
+        return
+      }
+    }
+
+    const existing = await this.getAll()
+    const next = existing.filter((item) => item.id !== id)
+    await this.saveFallbackList(next)
+  }
+
+  subscribe(onChange: (rows: InventarioEquipo[]) => void): () => void {
+    const unsubTable = supabaseSubscribeTable("inventario_equipos", () => {
+      const versionBeforeFetch = getTableWriteVersion("inventario_equipos")
+      void this.getAll().then((rows) => {
+        if (
+          !isTableWriteBusy("inventario_equipos") &&
+          getTableWriteVersion("inventario_equipos") === versionBeforeFetch
+        ) {
+          onChange(rows)
+        }
+      })
+    })
+    const unsubFallback = mensajeConfigRepository.subscribe(
+      INVENTARIO_FALLBACK_ROW_ID,
+      (row) => {
+        if (this.useTableBackend === false) {
+          const items = parseFallbackItemsJson(row.mensaje)
+          writeLocalInventarioCache(items)
+          onChange(items)
+        }
+      }
+    )
+    return () => {
+      unsubTable()
+      unsubFallback()
+    }
+  }
+
+  async getTiposConfig(): Promise<TipoEquipoConfig[]> {
+    const row = await mensajeConfigRepository.getById(INVENTARIO_TIPOS_ROW_ID)
+    if (!row) return DEFAULT_TIPOS_CONFIG
+    return parseTiposConfigJson(row.mensaje)
+  }
+
+  async saveTiposConfig(tipos: TipoEquipoConfig[]): Promise<boolean> {
+    const clean = normalizeTiposConfigList(tipos)
+    return mensajeConfigRepository.save({
+      id: INVENTARIO_TIPOS_ROW_ID,
+      titulo: "Tipos de Equipo Predefinidos (Inventario)",
+      mensaje: JSON.stringify({ tipos: clean }),
+      descripcion:
+        "Catálogo de tipos de equipo con modo de control (serial o cantidad)",
+    })
+  }
+
+  async renameTipoEquipo(oldName: string, newName: string): Promise<void> {
+    const cleanOld = oldName.trim()
+    const cleanNew = newName.trim()
+    if (!cleanOld || !cleanNew || cleanOld === cleanNew) return
+
+    if (this.isConfigured() && this.useTableBackend !== false) {
+      const updated = await supabaseUpdate(
+        "inventario_equipos",
+        "tipo_equipo",
+        cleanOld,
+        { tipo_equipo: cleanNew }
+      )
+      if (updated !== null) {
+        const cached = readLocalInventarioCache().map((item) =>
+          item.tipoEquipo === cleanOld
+            ? { ...item, tipoEquipo: cleanNew }
+            : item
+        )
+        writeLocalInventarioCache(cached)
+        return
+      }
+    }
+
+    const existing = await this.getAll()
+    const changed = existing.some((item) => item.tipoEquipo === cleanOld)
+    if (changed) {
+      const next = existing.map((item) =>
+        item.tipoEquipo === cleanOld
+          ? { ...item, tipoEquipo: cleanNew }
+          : item
+      )
+      await this.saveFallbackList(next)
+    }
+  }
+
+  subscribeTiposConfig(
+    onChange: (tipos: TipoEquipoConfig[]) => void
+  ): () => void {
+    return mensajeConfigRepository.subscribe(INVENTARIO_TIPOS_ROW_ID, (row) => {
+      onChange(parseTiposConfigJson(row.mensaje))
+    })
+  }
+}
+
+export const inventarioRepository: IInventarioRepository =
+  new SupabaseInventarioRepository()
 
 export * from "./contracts"

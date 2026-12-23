@@ -14,6 +14,8 @@ export interface AreaMonitoreo {
   nombre: string
   cuenta: string
   password: string
+  fechaVigencia: string
+  visible: boolean
   prioritaria: boolean
   manana: boolean
   tarde: boolean
@@ -162,5 +164,100 @@ export interface ITeltonikaConfigRepository {
   }): Promise<boolean>
   subscribeSavedData(
     onChange: (data: TeltonikaSavedData) => void
+  ): () => void
+}
+
+// 7. Dominio: Inventario de Equipos, Estados (Pool) y Generador de Tipos
+export type ModoControlTipo = "serial" | "cantidad"
+export type EstadoInventario = "Disponible" | "Asignado"
+
+export interface TipoEquipoConfig {
+  nombre: string
+  modo: ModoControlTipo
+}
+
+export interface InventarioEquipo {
+  id: string
+  codigo: string
+  tipoEquipo: string
+  modo: ModoControlTipo
+  imei: string
+  fechaIngreso: string
+  estado: EstadoInventario
+  cantidadDisponible: number
+  cantidadAsignada: number
+  placa: string
+  cliente: string
+  fechaAsignacion: string
+}
+
+export interface NuevoEquipoSerialInput {
+  tipoEquipo: string
+  imei: string
+  fechaIngreso: string
+  estado?: EstadoInventario
+  codigo?: string
+  placa?: string
+  cliente?: string
+  fechaAsignacion?: string
+}
+
+export interface NuevoCantidadBatchInput {
+  tipoEquipo: string
+  cantidad: number
+  fechaIngreso: string
+  estadoInicial?: EstadoInventario
+  codigo?: string
+}
+
+export interface IInventarioRepository {
+  isConfigured(): boolean
+  getAll(): Promise<InventarioEquipo[]>
+  createManySerial(
+    items: NuevoEquipoSerialInput[]
+  ): Promise<InventarioEquipo[]>
+  saveMixedBatch(input: {
+    serialItems: NuevoEquipoSerialInput[]
+    cantidadItems: NuevoCantidadBatchInput[]
+  }): Promise<{ all: InventarioEquipo[]; createdSerialIds: string[] }>
+  addCantidadStock(input: {
+    tipoEquipo: string
+    cantidad: number
+    fechaIngreso: string
+    estadoInicial?: EstadoInventario
+    codigo?: string
+    placa?: string
+    cliente?: string
+    fechaAsignacion?: string
+  }): Promise<InventarioEquipo[]>
+  setSerialEstado(
+    id: string,
+    estado: EstadoInventario,
+    destino?: { placa: string; cliente: string; fechaAsignacion: string }
+  ): Promise<void>
+  asignarCantidadADestino(
+    sourceId: string,
+    input: {
+      cantidad: number
+      placa: string
+      cliente: string
+      fechaAsignacion: string
+    }
+  ): Promise<InventarioEquipo[]>
+  devolverCantidadADisponible(
+    assignedId: string,
+    cantidad: number
+  ): Promise<InventarioEquipo[]>
+  update(
+    id: string,
+    partial: Partial<Omit<InventarioEquipo, "id">>
+  ): Promise<void>
+  delete(id: string): Promise<void>
+  subscribe(onChange: (rows: InventarioEquipo[]) => void): () => void
+  getTiposConfig(): Promise<TipoEquipoConfig[]>
+  saveTiposConfig(tipos: TipoEquipoConfig[]): Promise<boolean>
+  renameTipoEquipo(oldName: string, newName: string): Promise<void>
+  subscribeTiposConfig(
+    onChange: (tipos: TipoEquipoConfig[]) => void
   ): () => void
 }

@@ -17,6 +17,7 @@ import {
   Cpu,
   FolderKanban,
   LayoutDashboard,
+  Package,
   Terminal,
   Toolbox,
   Users,
@@ -53,6 +54,11 @@ const data = {
       name: "Áreas Priorizadas",
       url: "/dashboard/utilidades/areas-priorizadas",
       icon: <Toolbox />,
+    },
+    {
+      name: "Inventario",
+      url: "/dashboard/utilidades/inventario",
+      icon: <Package />,
     },
     {
       name: "Recursos",

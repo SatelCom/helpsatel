@@ -9,16 +9,19 @@ import {
   subscribeSessionStore,
 } from "@/lib/auth-session"
 
-type AuthStatus = "checking" | "authenticated" | "unauthenticated"
+type AuthStatus = "authenticated" | "unauthenticated"
 
 function getClientAuthStatus(): AuthStatus {
-  if (typeof window === "undefined") return "checking"
+  if (typeof window === "undefined") return "authenticated"
   const stored = getStoredSessionUser()
   return stored ? "authenticated" : "unauthenticated"
 }
 
 function getServerAuthStatus(): AuthStatus {
-  return "checking"
+  // `src/proxy.ts` ya protege `/dashboard` redirigiendo a `/login` si no hay cookie de sesión.
+  // Retornar "authenticated" en SSR permite renderizar el App Shell y evita que Next.js
+  // descarte (`drop`) los segmentos durante la validación de instant navigation.
+  return "authenticated"
 }
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
@@ -41,7 +44,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     router.replace("/login")
   }, [status, router])
 
-  if (status !== "authenticated") {
+  if (status === "unauthenticated") {
     return <div className="min-h-svh bg-background" />
   }
 

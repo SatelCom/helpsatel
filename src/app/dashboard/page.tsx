@@ -54,9 +54,13 @@ export default function DashboardPage() {
     () => tareas.filter((t) => t.estado === "Pendiente"),
     [tareas]
   )
-  const areasIncompletas = React.useMemo(
-    () => areas.filter((a) => !a.completado),
+  const areasVisibles = React.useMemo(
+    () => areas.filter((a) => a.visible !== false),
     [areas]
+  )
+  const areasIncompletas = React.useMemo(
+    () => areasVisibles.filter((a) => !a.completado),
+    [areasVisibles]
   )
 
   return (
@@ -177,9 +181,9 @@ export default function DashboardPage() {
             </CardHeader>
 
             <CardContent className="flex flex-col gap-2">
-              {areas.length === 0 ? (
+              {areasVisibles.length === 0 ? (
                 <div className="rounded-lg border border-dashed bg-muted/20 p-4 text-xs text-muted-foreground">
-                  No hay municipalidades registradas aún.
+                  No hay municipalidades visibles registradas en este momento.
                 </div>
               ) : areasIncompletas.length === 0 ? (
                 <div className="flex items-center gap-2 rounded-lg border border-dashed bg-muted/20 p-4 text-xs text-muted-foreground">

@@ -35,6 +35,7 @@ import {
 } from "@/lib/repositories"
 import {
   AlertTriangle,
+  Calendar,
   CalendarSync,
   Check,
   Clock,
@@ -92,11 +93,21 @@ function formatMessageWithMonth(template: string, month: string) {
   return template
 }
 
+function formatFechaVigencia(isoDate: string): string {
+  const clean = (isoDate || "").trim()
+  if (!clean) return ""
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean)
+  if (!match) return clean
+  return `${match[3]}/${match[2]}/${match[1]}`
+}
+
 const emptyForm: AreaMonitoreo = {
   id: "",
   nombre: "",
   cuenta: "",
   password: "",
+  fechaVigencia: "",
+  visible: true,
   prioritaria: false,
   manana: false,
   tarde: false,
@@ -267,12 +278,14 @@ export default function Utilidad1Page() {
     return () => unsubscribe()
   }, [])
 
-  const totalAreas = areas.length
-  const totalPrioritarias = areas.filter((a) => a.prioritaria).length
-  const totalTurnosCompletos = areas.filter(
+  const areasVisibles = areas.filter((a) => a.visible !== false)
+  const totalOcultas = areas.length - areasVisibles.length
+  const totalAreas = areasVisibles.length
+  const totalPrioritarias = areasVisibles.filter((a) => a.prioritaria).length
+  const totalTurnosCompletos = areasVisibles.filter(
     (a) => a.manana && a.tarde && a.noche
   ).length
-  const totalContinuaMes = areas.filter((a) => a.continuaMesAnt).length
+  const totalContinuaMes = areasVisibles.filter((a) => a.continuaMesAnt).length
 
   function cycleTurnoField(
     id: string,
@@ -323,6 +336,7 @@ export default function Utilidad1Page() {
   function toggleBooleanField(
     id: string,
     field:
+      | "visible"
       | "prioritaria"
       | "manana"
       | "tarde"
@@ -335,7 +349,9 @@ export default function Utilidad1Page() {
   ) {
     const current = areas.find((a) => a.id === id)
     if (!current) return
-    const nextVal = !current[field]
+    const currentBool =
+      field === "visible" ? current.visible !== false : Boolean(current[field])
+    const nextVal = !currentBool
 
     setAreas((prev) =>
       prev.map((a) => (a.id === id ? { ...a, [field]: nextVal } : a))
@@ -454,24 +470,35 @@ export default function Utilidad1Page() {
     }
   }
 
-  const filtered = areas.filter((a) => {
+  function matchesSearchAndQuickFilter(a: AreaMonitoreo): boolean {
     const q = search.toLowerCase()
+    const formattedVigencia = formatFechaVigencia(a.fechaVigencia).toLowerCase()
     const matchesSearch =
       !q ||
       a.nombre.toLowerCase().includes(q) ||
       a.cuenta.toLowerCase().includes(q) ||
-      a.observaciones.toLowerCase().includes(q)
+      a.observaciones.toLowerCase().includes(q) ||
+      (a.fechaVigencia || "").toLowerCase().includes(q) ||
+      formattedVigencia.includes(q)
     if (!matchesSearch) return false
     if (quickFilter === "Prioritarias") return a.prioritaria
     if (quickFilter === "Desactualizadas")
       return a.estadoPassword === "Desactualizada"
     if (quickFilter === "Sin Password") return !a.password.trim()
     return true
+  }
+
+  const filtered = areas.filter((a) => {
+    if (currentTab === "monitoreo" && a.visible === false) return false
+    return matchesSearchAndQuickFilter(a)
   })
 
+  const safeTotalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const activePage = Math.min(currentPage, safeTotalPages)
+
   const paginated = filtered.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
+    (activePage - 1) * pageSize,
+    activePage * pageSize
   )
 
   return (
@@ -488,7 +515,9 @@ export default function Utilidad1Page() {
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-xl font-bold">{totalAreas}</span>
             <span className="text-xs text-muted-foreground">
-              Municipalidades
+              {totalOcultas > 0
+                ? `Visibles (${totalOcultas} oculta${totalOcultas === 1 ? "" : "s"})`
+                : "Municipalidades"}
             </span>
           </div>
         </div>
@@ -548,7 +577,10 @@ export default function Utilidad1Page() {
           <div className="flex items-center gap-6">
             <button
               type="button"
-              onClick={() => setActiveTab("monitoreo")}
+              onClick={() => {
+                setActiveTab("monitoreo")
+                setCurrentPage(1)
+              }}
               className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${currentTab === "monitoreo"
                 ? "text-rose-600 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-rose-600 dark:text-rose-400"
                 : "text-muted-foreground hover:text-foreground"
@@ -561,7 +593,10 @@ export default function Utilidad1Page() {
             {isAdmin ? (
               <button
                 type="button"
-                onClick={() => setActiveTab("credenciales")}
+                onClick={() => {
+                  setActiveTab("credenciales")
+                  setCurrentPage(1)
+                }}
                 className={`relative flex items-center gap-2 pb-3 text-sm font-semibold transition-colors ${currentTab === "credenciales"
                   ? "text-rose-600 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-rose-600 dark:text-rose-400"
                   : "text-muted-foreground hover:text-foreground"
@@ -709,6 +744,16 @@ export default function Utilidad1Page() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {paginated.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={12}
+                        className="h-28 text-center text-xs text-muted-foreground"
+                      >
+                        No se encontraron municipalidades visibles con los filtros actuales.
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
                   {paginated.map((area) => (
                     <TableRow
                       key={area.id}
@@ -926,7 +971,7 @@ export default function Utilidad1Page() {
             </div>
 
             <TablePagination
-              currentPage={currentPage}
+              currentPage={activePage}
               totalItems={filtered.length}
               pageSize={pageSize}
               onPageChange={setCurrentPage}
@@ -934,27 +979,33 @@ export default function Utilidad1Page() {
             />
           </div>
         ) : (
-          /* Tab 2: Cuentas & Credenciales de Acceso */
+          /* Tab 2: Cuentas & Credenciales de Acceso (muestra todas las munis y controla su visibilidad en Monitoreo) */
           <div className="flex min-h-0 flex-1 flex-col justify-between overflow-hidden px-4 pb-2.5">
             <div className="min-h-0 flex-1 overflow-y-auto">
-              <Table className="min-w-[980px] table-fixed [&_td]:py-1 [&_th]:h-8">
+              <Table className="min-w-[1140px] table-fixed [&_td]:py-1 [&_th]:h-8">
                 <TableHeader>
                   <TableRow className="bg-muted/30">
                     <TableHead className="w-[45px] text-center">★</TableHead>
-                    <TableHead className="w-[180px] text-xs font-bold uppercase">
+                    <TableHead className="w-[175px] text-xs font-bold uppercase">
                       Municipalidad / Área
                     </TableHead>
-                    <TableHead className="w-[135px] text-center text-xs font-bold uppercase">
+                    <TableHead className="w-[130px] text-center text-xs font-bold uppercase">
                       Cuenta / Usuario
                     </TableHead>
-                    <TableHead className="w-[225px] text-center text-xs font-bold uppercase">
+                    <TableHead className="w-[215px] text-center text-xs font-bold uppercase">
                       Contraseña de Acceso
                     </TableHead>
-                    <TableHead className="w-[160px] text-center text-xs font-bold uppercase">
+                    <TableHead className="w-[155px] text-center text-xs font-bold uppercase">
                       Estado Contraseña
                     </TableHead>
-                    <TableHead className="w-[285px] text-center text-xs font-bold uppercase">
+                    <TableHead className="w-[115px] text-center text-xs font-bold uppercase">
+                      Vigencia
+                    </TableHead>
+                    <TableHead className="w-[220px] text-center text-xs font-bold uppercase">
                       Observaciones
+                    </TableHead>
+                    <TableHead className="w-[95px] text-center text-xs font-bold uppercase">
+                      En Monitoreo
                     </TableHead>
                     <TableHead className="w-[80px] text-center text-xs font-bold uppercase">
                       Acciones
@@ -962,6 +1013,16 @@ export default function Utilidad1Page() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {paginated.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={9}
+                        className="h-28 text-center text-xs text-muted-foreground"
+                      >
+                        No se encontraron municipalidades con los filtros actuales.
+                      </TableCell>
+                    </TableRow>
+                  ) : null}
                   {paginated.map((area) => {
                     const isVisible = Boolean(visiblePasswords[area.id])
                     const isCopied = copiedId === area.id
@@ -969,9 +1030,11 @@ export default function Utilidad1Page() {
                       <TableRow
                         key={area.id}
                         className={
-                          area.prioritaria
-                            ? "bg-emerald-100/60 hover:bg-emerald-100/90 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/40"
-                            : undefined
+                          area.visible === false
+                            ? "bg-muted/25 text-muted-foreground"
+                            : area.prioritaria
+                              ? "bg-emerald-100/60 hover:bg-emerald-100/90 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/40"
+                              : undefined
                         }
                       >
                         <TableCell className="text-center">
@@ -997,11 +1060,15 @@ export default function Utilidad1Page() {
                         <TableCell className="font-bold">
                           <div className="flex items-center gap-2">
                             <span className="truncate">{area.nombre}</span>
-                            {area.prioritaria && (
+                            {area.visible === false ? (
+                              <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 uppercase dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                Oculta
+                              </span>
+                            ) : area.prioritaria ? (
                               <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white uppercase">
                                 Prioritaria
                               </span>
-                            )}
+                            ) : null}
                           </div>
                         </TableCell>
 
@@ -1072,6 +1139,18 @@ export default function Utilidad1Page() {
                           </button>
                         </TableCell>
 
+                        <TableCell className="text-center">
+                          {area.fechaVigencia ? (
+                            <span className="inline-flex items-center gap-1 rounded border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
+                              {formatFechaVigencia(area.fechaVigencia)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+
                         <TableCell className="px-3 text-center">
                           <button
                             type="button"
@@ -1088,6 +1167,26 @@ export default function Utilidad1Page() {
                             </span>
                             <Pencil className="size-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
                           </button>
+                        </TableCell>
+
+                        <TableCell className="text-center">
+                          <div
+                            className="inline-flex items-center justify-center"
+                            title={
+                              area.visible !== false
+                                ? "Visible en Control & Monitoreo de Áreas (desactiva para ocultarla de ese tab)"
+                                : "Oculta en Control & Monitoreo de Áreas (activa para volver a mostrarla)"
+                            }
+                          >
+                            <Switch
+                              size="sm"
+                              checked={area.visible !== false}
+                              onCheckedChange={() =>
+                                toggleBooleanField(area.id, "visible")
+                              }
+                              aria-label={`Mostrar ${area.nombre} en Control & Monitoreo de Áreas`}
+                            />
+                          </div>
                         </TableCell>
 
                         <TableCell className="text-center">
@@ -1119,7 +1218,7 @@ export default function Utilidad1Page() {
             </div>
 
             <TablePagination
-              currentPage={currentPage}
+              currentPage={activePage}
               totalItems={filtered.length}
               pageSize={pageSize}
               onPageChange={setCurrentPage}
@@ -1269,8 +1368,88 @@ export default function Utilidad1Page() {
             </div>
           </div>
 
-          {/* Sección 3: Indicadores de Monitoreo */}
-          <div className="grid gap-3 sm:grid-cols-2">
+          {/* Fecha de Vigencia Referencial */}
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="area-vigencia" className="text-xs font-semibold">
+                Fecha de Vigencia
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                Opcional — solo dato referencial
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Calendar className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  id="area-vigencia"
+                  type="date"
+                  value={form.fechaVigencia || ""}
+                  onChange={(e) =>
+                    setForm({ ...form, fechaVigencia: e.target.value })
+                  }
+                  className="pl-8 font-mono text-xs"
+                />
+              </div>
+              {form.fechaVigencia ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setForm({ ...form, fechaVigencia: "" })}
+                  className="text-xs text-muted-foreground"
+                >
+                  Limpiar
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Sección 3: Indicadores de Monitoreo y Visibilidad */}
+          <div className="grid gap-3">
+            <label
+              htmlFor="area-visible"
+              className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${
+                form.visible !== false
+                  ? "border-blue-300 bg-blue-50/60 dark:border-blue-800 dark:bg-blue-950/30"
+                  : "bg-muted/30 text-muted-foreground hover:bg-muted/50"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`flex size-8 shrink-0 items-center justify-center rounded-lg border ${
+                    form.visible !== false
+                      ? "border-blue-200 bg-blue-100 text-blue-700 dark:border-blue-800 dark:bg-blue-900/60 dark:text-blue-300"
+                      : "bg-background text-muted-foreground"
+                  }`}
+                >
+                  {form.visible !== false ? (
+                    <Eye className="size-4" />
+                  ) : (
+                    <EyeOff className="size-4" />
+                  )}
+                </div>
+                <div className="grid gap-0.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    Visible en Control & Monitoreo
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {form.visible !== false
+                      ? "Se muestra en el tab Control & Monitoreo de Áreas"
+                      : "No aparece en Control & Monitoreo, pero conserva todos sus datos en Credenciales"}
+                  </span>
+                </div>
+              </div>
+              <Switch
+                id="area-visible"
+                checked={form.visible !== false}
+                onCheckedChange={(checked) =>
+                  setForm({ ...form, visible: checked })
+                }
+              />
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
             <label
               htmlFor="area-prio"
               className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 transition-colors ${form.prioritaria
@@ -1336,6 +1515,7 @@ export default function Utilidad1Page() {
                 }
               />
             </label>
+            </div>
           </div>
 
           {/* Sección 4: Observaciones */}
@@ -1428,7 +1608,7 @@ export default function Utilidad1Page() {
               Se reiniciarán a <strong>No marcado</strong> los turnos diarios (<strong>Mañana, Tarde, Noche</strong>), <strong>Continúa Mes Ant.</strong> y las confirmaciones (<strong>Enviado Mensaje, Llamado, Contestó, Completo Excel</strong>) para todas las municipalidades.
             </li>
             <li>
-              Las áreas destacadas, cuentas, contraseñas y observaciones se mantienen intactas.
+              Las áreas destacadas, visibilidad, fecha de vigencia, cuentas, contraseñas y observaciones se mantienen intactas.
             </li>
           </ul>
         </div>

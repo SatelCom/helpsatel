@@ -23,6 +23,10 @@ const ROUTE_LABELS: Record<string, { section?: string; page: string }> = {
     section: "Utilidades",
     page: "Áreas Priorizadas",
   },
+  "/dashboard/utilidades/inventario": {
+    section: "Utilidades",
+    page: "Inventario",
+  },
   "/dashboard/utilidades/recursos": {
     section: "Utilidades",
     page: "Recursos",

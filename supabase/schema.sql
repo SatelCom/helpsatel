@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS public.areas_priorizadas (
     nombre TEXT NOT NULL UNIQUE,                    -- Ej: ALBARRACIN, TACNA (UNIQUE ya crea índice B-Tree)
     cuenta TEXT NOT NULL,                           -- Cuenta / Usuario en plataforma GPS
     password TEXT DEFAULT NULL,                     -- Contraseña (sin asignar por defecto: NULL)
+    fecha_vigencia DATE DEFAULT NULL,               -- Fecha de vigencia referencial (opcional, solo informativo)
+    visible BOOLEAN NOT NULL DEFAULT TRUE,          -- Visibilidad activa (FALSE = oculta conservando todos sus datos)
     prioritaria BOOLEAN NOT NULL DEFAULT FALSE,     -- Destacada / Prioritaria (Estrella / Verde)
     manana BOOLEAN NOT NULL DEFAULT FALSE,          -- Turno Mañana
     tarde BOOLEAN NOT NULL DEFAULT FALSE,           -- Turno Tarde
@@ -36,7 +38,9 @@ CREATE TABLE IF NOT EXISTS public.areas_priorizadas (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- Migración idempotente para estado "Repite del mes anterior" por turno, Contestó y Completo (Extracción Excel):
+-- Migración idempotente para estado "Repite del mes anterior" por turno, Contestó, Completo (Extracción Excel), Visibilidad y Fecha de Vigencia:
+ALTER TABLE public.areas_priorizadas ADD COLUMN IF NOT EXISTS fecha_vigencia DATE DEFAULT NULL;
+ALTER TABLE public.areas_priorizadas ADD COLUMN IF NOT EXISTS visible BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.areas_priorizadas ADD COLUMN IF NOT EXISTS manana_repite BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.areas_priorizadas ADD COLUMN IF NOT EXISTS tarde_repite BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.areas_priorizadas ADD COLUMN IF NOT EXISTS noche_repite BOOLEAN NOT NULL DEFAULT FALSE;
@@ -399,3 +403,82 @@ BEGIN
         ALTER PUBLICATION supabase_realtime ADD TABLE public.configuracion_mensajes;
     END IF;
 END $$;
+
+-- ==============================================================================
+-- TABLA 6: inventario_equipos (Inventario de Equipos GPS / Hardware y Accesorios)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.inventario_equipos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tipo_equipo TEXT NOT NULL,                      -- Tipo de equipo predefinido (ej. FMB920, CABLES)
+    modo TEXT NOT NULL DEFAULT 'serial'
+        CHECK (modo IN ('serial', 'cantidad')),     -- 'serial' = Con IMEI/Serie | 'cantidad' = Solo cantidad
+    imei TEXT NOT NULL DEFAULT '-',                 -- IMEI/Serie del equipo, o '-' si es por cantidad
+    fecha_ingreso DATE NOT NULL DEFAULT CURRENT_DATE, -- Fecha de ingreso al inventario
+    codigo TEXT NOT NULL DEFAULT '',                -- Código automático o manual (COD.00001)
+    estado TEXT NOT NULL DEFAULT 'Disponible'
+        CHECK (estado IN ('Disponible', 'Asignado')), -- 'Disponible' (Verde) | 'Asignado' (Rojo)
+    cantidad_disponible INTEGER NOT NULL DEFAULT 1, -- Unidades sin asignar (Verde)
+    cantidad_asignada INTEGER NOT NULL DEFAULT 0,   -- Unidades utilizadas/asignadas (Rojo)
+    placa TEXT NOT NULL DEFAULT '',                 -- Placa asignada cuando pasa a utilizado/asignado
+    cliente TEXT NOT NULL DEFAULT '',               -- Cliente asignado cuando pasa a utilizado/asignado
+    fecha_asignacion DATE DEFAULT NULL,             -- Fecha en que fue asignado (define mes actual vs histórico)
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- Migración idempotente por si la tabla inventario_equipos ya fue creada previamente:
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS modo TEXT NOT NULL DEFAULT 'serial';
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'Disponible';
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS cantidad_disponible INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS cantidad_asignada INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS placa TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS cliente TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.inventario_equipos ADD COLUMN IF NOT EXISTS fecha_asignacion DATE DEFAULT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_inventario_equipos_tipo_fecha
+    ON public.inventario_equipos (tipo_equipo, estado, fecha_ingreso DESC);
+
+CREATE INDEX IF NOT EXISTS idx_inventario_equipos_imei
+    ON public.inventario_equipos (imei);
+
+CREATE INDEX IF NOT EXISTS idx_inventario_equipos_busqueda_trgm
+    ON public.inventario_equipos
+    USING GIN ((tipo_equipo || ' ' || imei || ' ' || COALESCE(codigo, '') || ' ' || COALESCE(placa, '') || ' ' || COALESCE(cliente, '')) gin_trgm_ops);
+
+DROP TRIGGER IF EXISTS set_updated_at_inventario_equipos ON public.inventario_equipos;
+CREATE TRIGGER set_updated_at_inventario_equipos
+    BEFORE UPDATE ON public.inventario_equipos
+    FOR EACH ROW
+    EXECUTE FUNCTION public.handle_updated_at();
+
+GRANT ALL ON TABLE public.inventario_equipos TO anon, authenticated, service_role;
+ALTER TABLE public.inventario_equipos ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Permitir acceso completo a inventario_equipos" ON public.inventario_equipos;
+CREATE POLICY "Permitir acceso completo a inventario_equipos"
+    ON public.inventario_equipos
+    FOR ALL
+    USING (true)
+    WITH CHECK (true);
+
+ALTER TABLE public.inventario_equipos REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'inventario_equipos'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.inventario_equipos;
+    END IF;
+END $$;
+
+-- Registro inicial para tipos de equipo predefinidos en Inventario (Con IMEI/Serie y Solo Cantidad)
+INSERT INTO public.configuracion_mensajes (id, titulo, mensaje, descripcion)
+VALUES (
+    'inventario_tipos_equipo',
+    'Tipos de Equipo Predefinidos (Inventario)',
+    '{"tipos":[{"nombre":"FMB920","modo":"serial"},{"nombre":"FMC920","modo":"serial"},{"nombre":"FMC130","modo":"serial"},{"nombre":"FTC134","modo":"serial"},{"nombre":"EYE SENSOR","modo":"serial"},{"nombre":"SENSOR TEMP","modo":"serial"},{"nombre":"CABLES","modo":"cantidad"},{"nombre":"CAMARA BALA","modo":"cantidad"},{"nombre":"DASH CAM","modo":"cantidad"},{"nombre":"VARILLAS","modo":"cantidad"},{"nombre":"SD","modo":"cantidad"}]}',
+    'Catálogo de tipos de equipo con modo de control (serial o cantidad)'
+)
+ON CONFLICT (id) DO NOTHING;
